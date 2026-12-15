@@ -10,7 +10,14 @@ import {
   type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { nativeShellInput } from "../src/schema.ts";
-import { createWrappedShellTool } from "../src/wrap.ts";
+import { createWrappedShellTool, type WrappedShellOptions } from "../src/wrap.ts";
+
+const hooks: WrappedShellOptions["hooks"] = {
+  appendEntry: () => {},
+  appendUsage: () => {},
+  getThinkingLevel: () => "off" as const,
+  blockImages: () => false,
+};
 
 const ctx = {
   cwd: "",
@@ -38,7 +45,7 @@ test("wrapped schemas keep native command and timeout fields and add skipCheck",
   for (const shell of ["bash", "powershell"] as const) {
     const native =
       shell === "bash" ? createBashToolDefinition("/tmp") : createPowerShellToolDefinition("/tmp");
-    const wrapped = createWrappedShellTool(shell, { cwd: "/tmp" });
+    const wrapped = createWrappedShellTool(shell, { cwd: "/tmp", hooks });
     assert.equal(wrapped.name, native.name);
     assert.equal(wrapped.label, native.label);
     assert.equal(wrapped.description, native.description);
@@ -62,7 +69,7 @@ test("bash wrapper matches native cwd, prefix, timeout, streaming, and cancellat
   try {
     const options = { cwd, shellPath: "/bin/bash", commandPrefix: "printf 'PFX\\n'" };
     const native = createBashToolDefinition(cwd, options);
-    const wrapped = createWrappedShellTool("bash", options);
+    const wrapped = createWrappedShellTool("bash", { ...options, hooks });
     const command = "pwd";
     const nativeUpdates: string[] = [];
     const wrappedUpdates: string[] = [];
@@ -97,6 +104,7 @@ test("bash wrapper matches native cwd, prefix, timeout, streaming, and cancellat
     );
     const controller = new AbortController();
     const pending = wrapped.execute("cancel", { command: slow }, controller.signal, undefined, { ...ctx, cwd });
+    await new Promise((resolve) => setTimeout(resolve, 200));
     controller.abort();
     await assert.rejects(pending, /Command aborted/);
   } finally {
@@ -113,7 +121,11 @@ test("explicit skipCheck runs the native backend once and does not stick", async
       return { exitCode: command.includes("fail") ? 2 : 0 };
     },
   };
-  const wrapped = createWrappedShellTool("bash", { cwd: "/tmp", bash: { operations, commandPrefix: "prefix" } });
+  const wrapped = createWrappedShellTool("bash", {
+    cwd: "/tmp",
+    bash: { operations, commandPrefix: "prefix" },
+    hooks,
+  });
   const failed = await wrapped.execute(
     "once",
     { command: "fail", skipCheck: true },

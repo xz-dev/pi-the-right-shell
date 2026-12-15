@@ -99,6 +99,10 @@ Omit the footer on the last page. Continue with the same ID and budget. Offsets 
 
 - The session process registry is not on the extension API. Wrapping is installed only when `PI_NO_PROCESS_OWNERSHIP=1`, the same opt-out the host uses to build the unmanaged shell backend. Any other value leaves both native tools in place, including when `process_list` was filtered out of the tool list while ownership is still on.
 - Tests run with `node --test` and `tsx`, the runner `pi-extension-utils` uses for its private-inquiry core tests. `npm` 10's arborist throws `edgesOut` when Vitest is added beside the pinned git dependency, so Vitest is not a dependency.
+- PowerShell command text is passed only in `PI_RIGHT_SHELL_PARSE_INPUT`. The fixed helper calls `Parser.ParseInput` and does not interpolate the command.
+- Automatic undo is only the empty `mkdir <relative-directory>` case, optionally followed by commands that are read-only or absent from `PATH`. Any redirection, substitution, prefix with effects, or other writer stays unknown and is not replayed.
+- Pi's extension loader rewrites `@earendil-works/pi-ai/*` subpaths, so the extension loads `dist/utils/estimate.js` from the installed package and uses that `estimateTextTokens`. The fallback ratio is the same function's `length / 3.5` ceiling.
+- Strict OpenSpec validation warns when a requirement body exceeds 500 characters. The delta requirement paragraphs were tightened to that limit. The scenarios and the obligations they state are unchanged.
 
 ## Migration Plan
 
