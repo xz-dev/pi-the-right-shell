@@ -95,6 +95,11 @@ Omit the footer on the last page. Continue with the same ID and budget. Offsets 
 - [Host differences] → Same-name registration does not inherit all settings or private process ownership automatically. [Pi's session](https://github.com/xz-dev/pi/blob/94df55f7712838246e203a21d66d312557b2f8c4/packages/coding-agent/src/core/agent-session.ts#L5275-L5292) injects a registry and checks built-in identity for background policy. Test the installed host. Do not silently replace an owned backend with an unmanaged one, enable disabled tools, or claim background parity. Leave unsupported configurations on the native tools and identify the limitation.
 - [Cost and disclosure] → Only failures start review. Keep diagnostics bounded. Estimates vary by language and tokenizer. History follows session retention and is not a secret store.
 
+## Apply decisions
+
+- The session process registry is not on the extension API. Wrapping is installed only when `PI_NO_PROCESS_OWNERSHIP=1`, the same opt-out the host uses to build the unmanaged shell backend. Any other value leaves both native tools in place, including when `process_list` was filtered out of the tool list while ownership is still on.
+- Tests run with `node --test` and `tsx`, the runner `pi-extension-utils` uses for its private-inquiry core tests. `npm` 10's arborist throws `edgesOut` when Vitest is added beside the pinned git dependency, so Vitest is not a dependency.
+
 ## Migration Plan
 
 Load the new extension in an isolated Pi session first. Exercise both native success and guarded failure paths before making it available to normal sessions. Unload and reload Pi to restore native definitions. No data migration or replay is needed. Existing custom entries stay inert. Unloading does not undo executed commands.

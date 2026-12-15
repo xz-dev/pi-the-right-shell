@@ -1,7 +1,7 @@
 ## 1. Package and native shell integration
 
-- [ ] 1.1 Set up the TypeScript Pi extension, manifest, locked dependencies, type check and targeted test scripts. Pin `pi-extension-utils` and verify a clean install loads `pi-extension-utils/private-inquiry-feedback` without a direct subagent runtime dependency or a global subagent plugin.
-- [ ] 1.2 Wrap the native `bash` and `powershell` definitions under their existing names. Verify effective cwd, shell, Bash prefix, timeout, streaming, cancellation, rendering and platform/tool selection against the native definitions. Test that an unsupported ownership configuration keeps the native backend rather than losing process cleanup.
+- [x] 1.1 Set up the TypeScript Pi extension, manifest, locked dependencies, type check and targeted test scripts. Pin `pi-extension-utils` and verify a clean install loads `pi-extension-utils/private-inquiry-feedback` without a direct subagent runtime dependency or a global subagent plugin.
+- [x] 1.2 Wrap the native `bash` and `powershell` definitions under their existing names. Verify effective cwd, shell, Bash prefix, timeout, streaming, cancellation, rendering and platform/tool selection against the native definitions. Test that an unsupported ownership configuration keeps the native backend rather than losing process cleanup.
 - [ ] 1.3 Add optional `skipCheck` to both input schemas. Test omitted, false and true values. An explicit bypass must make one native call, including on nonzero exit, with no checker, reviewer or effect on subsequent calls.
 
 ## 2. Non-executing preflight
