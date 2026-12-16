@@ -6,15 +6,20 @@ import {
   type PowerShellToolOptions,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { executeShellCall, type RepairHooks } from "./call.ts";
 import type { ShellName } from "./ownership.ts";
-import { nativeShellInput, shellInputSchema, type ShellInput } from "./schema.ts";
+import { shellInputSchema, type ShellInput } from "./schema.ts";
 
 export interface WrappedShellOptions {
   readonly cwd: string;
   readonly shellPath?: string;
   readonly commandPrefix?: string;
+  readonly powershellPath?: string;
   readonly bash?: BashToolOptions;
   readonly powershell?: PowerShellToolOptions;
+  readonly hooks: RepairHooks;
+  readonly check?: Parameters<typeof executeShellCall>[0]["check"];
+  readonly undo?: Parameters<typeof executeShellCall>[0]["undo"];
 }
 
 function nativeDefinition(shell: ShellName, options: WrappedShellOptions): ToolDefinition<any, any, any> {
@@ -48,7 +53,21 @@ export function createWrappedShellTool(shell: ShellName, options: WrappedShellOp
     renderCall: native.renderCall,
     renderResult: native.renderResult,
     async execute(toolCallId, params: ShellInput, signal, onUpdate, ctx: ExtensionToolContext) {
-      return native.execute(toolCallId, nativeShellInput(params), signal, onUpdate, ctx);
+      return executeShellCall({
+        shell,
+        toolCallId,
+        params,
+        signal,
+        onUpdate,
+        ctx,
+        native,
+        commandPrefix: options.commandPrefix,
+        shellPath: options.shellPath,
+        powershellPath: options.powershellPath,
+        hooks: options.hooks,
+        ...(options.check ? { check: options.check } : {}),
+        ...(options.undo ? { undo: options.undo } : {}),
+      });
     },
   };
 }

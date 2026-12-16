@@ -6,7 +6,7 @@ Let an agent inspect how a shell call was reviewed or repaired without placing t
 
 ### Requirement: Record decisions with the originating call
 
-The extension SHALL retain a session-local record for each reviewed or repaired call, keyed by the original `toolCallId`. The record SHALL distinguish the shell, original command, ordered checks and diagnostics, proposals, decisions and brief reasons, actual executions and exit statuses, replay decisions, undo and verification outcomes, correction count and final disposition. Records SHALL distinguish a proposal from a command that actually ran. They SHALL NOT automatically enter model context or duplicate full command output, credentials from the environment, private prompts or model thinking.
+The extension SHALL keep a session-local record per reviewed or repaired call, keyed by the original `toolCallId`. It SHALL record the shell, original command, checks, proposals, decisions, reasons, executions, exit statuses, replay, undo, verification, correction count and disposition. A proposal SHALL differ from a command that ran. Records SHALL NOT enter model context or store full output, credentials, private prompts or thinking.
 
 #### Scenario: Accepted failure
 - **WHEN** the reviewer accepts a test failure without making changes
@@ -34,7 +34,7 @@ The read-only `shell_history` tool SHALL return recent summaries, newest first, 
 
 ### Requirement: Bound and resume both kinds of output
 
-`shell_history` SHALL accept optional positive integer `maxTokens` (default `1024` estimated tokens) and `offset` (default `1`, one-based rendered line). The budget SHALL cover the entire model-facing page, including headings and the continuation notice. If content remains, the notice SHALL report the displayed range, remaining lines, estimated tokens remaining and the next `offset`. A complete page SHALL omit the notice. A single oversized line SHALL be readable in consecutive segments. For unchanged query data and the same budget, following the supplied offsets SHALL neither lose nor repeat content.
+`shell_history` SHALL accept optional `maxTokens` (default 1024 estimated tokens) and one-based `offset` (default 1). The budget SHALL cover the page, including the continuation notice. Remaining content SHALL name the range, lines left, tokens left and the next offset. A finished page SHALL omit the notice. A long line SHALL split on Unicode code points. Following offsets SHALL neither drop nor repeat content.
 
 #### Scenario: Default budget and explicit page size
 - **WHEN** either a list or detail query exceeds its default budget
