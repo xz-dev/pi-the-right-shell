@@ -8,6 +8,12 @@ Correct mistakes in agent-issued Bash and PowerShell commands without hiding rea
 
 The extension SHALL replace the agent-facing `bash` and `powershell` tools under their original names where supported. It SHALL preserve `command`, optional `timeout`, the working directory, selected shell, native execution settings, streaming and cancellation. The optional boolean `skipCheck` SHALL default to `false`. Explicit `true` SHALL bypass syntax checking, private review and further correction for that submission, not the host's permission checks or protection against replaying earlier effects. It SHALL NOT change the default for later calls.
 
+The same extension SHALL support official Pi and the xz fork with default process ownership enabled. It SHALL use the host's public tool APIs without requiring an ownership opt-out or a private process registry.
+
+#### Scenario: Fork with process ownership enabled
+- **WHEN** the extension loads on a supported xz host with default process ownership and runs a long Bash command
+- **THEN** the wrapped tool exposes `skipCheck`, the command is visible to `process_list`, and cancellation stops it.
+
 #### Scenario: Ordinary successful command
 - **WHEN** a valid command passes preflight and exits zero
 - **THEN** the parent executes it once, starts no fork and returns the native result without added text.

@@ -1,6 +1,6 @@
 ## Context
 
-This repository has no plugin runtime yet. The target is the Pi extension API, not a patch to Pi. The two contracts are [shell-command-repair](specs/shell-command-repair/spec.md) and [shell-history](specs/shell-history/spec.md).
+The target is the public Pi extension API on both official Pi and the xz fork with default process ownership, not a patch to Pi. The two contracts are [shell-command-repair](specs/shell-command-repair/spec.md) and [shell-history](specs/shell-history/spec.md).
 
 - In [Pi 1.10.0](https://github.com/xz-dev/pi/blob/94df55f7712838246e203a21d66d312557b2f8c4/packages/coding-agent/src/core/tools/bash.ts#L421-L640), Bash and [PowerShell](https://github.com/xz-dev/pi/blob/94df55f7712838246e203a21d66d312557b2f8c4/packages/coding-agent/src/core/tools/powershell.ts#L70-L78) share one result formatter. Nonzero exits return `isError: true` and `structuredContent.exit_code`. Cancellation, timeout and unconfirmed cleanup can throw instead.
 - [pi-audit-ask](https://github.com/xz-dev/pi-audit-ask/blob/fb7f48e8ca9574ecaf738149a9e3ce699cdb6b39/audit/index.ts#L94-L201) reviews inside the original tool call. Its [in-memory fork](https://github.com/xz-dev/pi-audit-ask/blob/fb7f48e8ca9574ecaf738149a9e3ce699cdb6b39/audit/fork.ts#L7-L50) keeps completed sibling results and returns a structured decision without writing a session or a result file. Adopt that pattern, not Ask's investigation tools or fresh child on retry. Retain Reflect's branch-local history pattern (decision 7).
@@ -92,7 +92,7 @@ Omit the footer on the last page. Continue with the same ID and budget. Offsets 
 ## Risks / Trade-offs
 
 - [Unexpected side effects] → Require affirmative evidence. Prefer an unrepaired failure to duplicating or destroying work. A general shell command is not a transaction.
-- [Host differences] → Same-name registration does not inherit all settings or private process ownership automatically. [Pi's session](https://github.com/xz-dev/pi/blob/94df55f7712838246e203a21d66d312557b2f8c4/packages/coding-agent/src/core/agent-session.ts#L5275-L5292) injects a registry and checks built-in identity for background policy. Test the installed host. Do not silently replace an owned backend with an unmanaged one, enable disabled tools, or claim background parity. Leave unsupported configurations on the native tools and identify the limitation.
+- [Host differences] → Register only active native shells, using the effective settings at session start. On [xz Pi 520](https://github.com/xz-dev/pi/blob/a499f530ec/packages/coding-agent/src/core/extensions/wrapper.ts#L19-L32) the host scopes extension tool execution and owns child cleanup. Do not pass a private registry or require an ownership opt-out. Keep older unverified xz builds on native shells. Exercise the same extension under both real loaders; do not claim background parity.
 - [Cost and disclosure] → Only failures start review. Keep diagnostics bounded. Estimates vary by language and tokenizer. History follows session retention and is not a secret store.
 
 ## Migration Plan
