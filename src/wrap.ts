@@ -1,14 +1,27 @@
 import {
-  createBashToolDefinition,
-  createPowerShellToolDefinition,
-  type BashToolOptions,
-  type ExtensionToolContext,
-  type PowerShellToolOptions,
-  type ToolDefinition,
+  createBashToolDefinition, createPowerShellToolDefinition,
+  type AgentToolResult, type AgentToolUpdateCallback, type BashToolDetails, type BashToolOptions,
+  type ExtensionAPI, type ExtensionToolContext, type PowerShellToolOptions, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { executeShellCall, type RepairHooks } from "./call.ts";
+import { checked } from "./call.ts";
+import type { StoredTrace } from "./history.ts";
 import type { ShellName } from "./ownership.ts";
-import { shellInputSchema, type ShellInput } from "./schema.ts";
+import { permissions } from "./permissions.ts";
+import type { WorkspaceLease } from "./replay.ts";
+import { nativeShellInput, shellInputSchema, type ShellInput } from "./schema.ts";
+
+export type Result = AgentToolResult<BashToolDetails | undefined>;
+export interface Call {
+  shell: ShellName;
+  id: string;
+  input: ShellInput;
+  ctx: ExtensionToolContext;
+  signal?: AbortSignal;
+  update?: AgentToolUpdateCallback<BashToolDetails | undefined>;
+  shellPath?: string;
+  prefix?: string;
+  run(signal?: AbortSignal): Promise<Result>;
+}
 
 export interface WrappedShellOptions {
   readonly cwd: string;
@@ -17,57 +30,42 @@ export interface WrappedShellOptions {
   readonly powershellPath?: string;
   readonly bash?: BashToolOptions;
   readonly powershell?: PowerShellToolOptions;
-  readonly hooks: RepairHooks;
-  readonly check?: Parameters<typeof executeShellCall>[0]["check"];
-  readonly undo?: Parameters<typeof executeShellCall>[0]["undo"];
+  readonly hooks: Pick<ExtensionAPI, "appendUsage" | "getThinkingLevel"> & {
+    appendEntry(data: StoredTrace): void;
+    blockImages(): boolean;
+  };
+  readonly check?: (request: { shell: ShellName; command: string; commandPrefix?: string; shellPath?: string;
+    powershellPath?: string; signal?: AbortSignal }) => Promise<{ kind: "valid" } | { kind: "invalid" | "host-error"; diagnostic: string }>;
+  readonly lease?: WorkspaceLease;
+  readonly auth?: ReturnType<typeof permissions>;
+  readonly running?: Set<AbortController>;
 }
 
-function nativeDefinition(shell: ShellName, options: WrappedShellOptions): ToolDefinition<any, any, any> {
-  if (shell === "bash") {
-    return createBashToolDefinition(options.cwd, {
-      ...options.bash,
-      ...(options.shellPath === undefined ? {} : { shellPath: options.shellPath }),
-      ...(options.commandPrefix === undefined ? {} : { commandPrefix: options.commandPrefix }),
-    });
-  }
-  return createPowerShellToolDefinition(options.cwd, options.powershell);
-}
-
-/**
- * Same-name shell tool. Rendering, prompt metadata, cwd, prefix, timeout, and
- * execution come from the native definition. Only `skipCheck` is added, and it
- * is removed before the backend sees the call.
- */
-export function createWrappedShellTool(shell: ShellName, options: WrappedShellOptions): ToolDefinition<any, any, any> {
-  const native = nativeDefinition(shell, options);
+export function createWrappedShellTool(shell: ShellName, options: WrappedShellOptions): ToolDefinition<typeof shellInputSchema, BashToolDetails | undefined> {
+  const shellPath = shell === "bash" ? options.shellPath ?? options.bash?.shellPath : options.powershellPath;
+  const prefix = shell === "bash" ? options.commandPrefix ?? options.bash?.commandPrefix : undefined;
+  const native = shell === "bash"
+    ? createBashToolDefinition(options.cwd, { ...options.bash, shellPath, commandPrefix: prefix })
+    : createPowerShellToolDefinition(options.cwd, options.powershell);
+  const auth = options.auth ?? permissions();
   return {
-    name: native.name,
-    label: native.label,
-    description: native.description,
-    promptSnippet: native.promptSnippet,
-    promptGuidelines: native.promptGuidelines,
+    ...native,
     parameters: shellInputSchema,
-    outputSchema: native.outputSchema,
-    constrainedSampling: native.constrainedSampling,
-    renderShell: native.renderShell,
-    renderCall: native.renderCall,
-    renderResult: native.renderResult,
-    async execute(toolCallId, params: ShellInput, signal, onUpdate, ctx: ExtensionToolContext) {
-      return executeShellCall({
-        shell,
-        toolCallId,
-        params,
-        signal,
-        onUpdate,
-        ctx,
-        native,
-        commandPrefix: options.commandPrefix,
-        shellPath: options.shellPath,
-        powershellPath: options.powershellPath,
-        hooks: options.hooks,
-        ...(options.check ? { check: options.check } : {}),
-        ...(options.undo ? { undo: options.undo } : {}),
-      });
+    async execute(id, input, signal, update, ctx) {
+      const call: Call = { shell, id, input, ctx, signal, update, shellPath, prefix,
+        run: (abort = signal) => native.execute(id, nativeShellInput(input), abort, update, ctx) };
+      const authorized = auth.reenter(call);
+      if (authorized) return authorized;
+      signal?.throwIfAborted();
+      const controller = new AbortController();
+      options.running?.add(controller);
+      const abort = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+      try {
+        if (input.skipCheck === true) return await call.run(abort);
+        return await checked(options, call, auth, abort);
+      } finally {
+        options.running?.delete(controller);
+      }
     },
   };
 }

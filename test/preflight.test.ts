@@ -1,96 +1,184 @@
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
 import test from "node:test";
-import { checkCommand, interpretBashCheck, POWERSHELL_PARSE_HELPER } from "../src/preflight.ts";
+import { join } from "node:path";
+import { preflight } from "../src/preflight.ts";
+import { workspace } from "./host.ts";
 
-const pwsh = `${process.env.HOME}/.local/powershell`;
-process.env.PATH = `${pwsh}:${process.env.PATH ?? ""}`;
+function shellQuote(value: string) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
 
-test("bash -n accepts a valid command and does not treat an unrelated warning as invalid", () => {
-  assert.equal(interpretBashCheck(0, "").kind, "valid");
-  assert.equal(interpretBashCheck(0, "bash: warning: setlocale: LC_ALL: cannot change locale (zz)\n").kind, "valid");
-  assert.equal(interpretBashCheck(2, "bash: line 1: unexpected EOF while looking for matching `\"'\n").kind, "invalid");
-  assert.equal(
-    interpretBashCheck(0, "bash: line 2: warning: here-document at line 1 delimited by end-of-file (wanted `EOF')\n").kind,
-    "invalid",
-  );
+function powerShellQuote(value: string) {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function executable(cwd: string, name: string, text: string) {
+  const path = join(cwd, name);
+  writeFileSync(path, text, { mode: 0o755 });
+  return path;
+}
+
+function onPath(name: string) {
+  const result = spawnSync(process.platform === "win32" ? "where" : "which", [name], { encoding: "utf8" });
+  return result.status === 0 ? result.stdout.trim().split(/\r?\n/)[0] : undefined;
+}
+
+const realBash = existsSync("/bin/bash") ? "/bin/bash" : onPath("bash");
+const realPowerShell = process.env.PWSH || onPath(process.platform === "win32" ? "pwsh.exe" : "pwsh") ||
+  onPath(process.platform === "win32" ? "powershell.exe" : "powershell");
+
+test("bash valid command passes no-exec checking without running a sentinel write", async (t) => {
+  const cwd = workspace(t);
+  const sentinel = join(cwd, "valid-sentinel");
+  const result = await preflight("bash", `printf checked >${shellQuote(sentinel)}\necho valid`, { cwd });
+  assert.deepEqual(result, { kind: "valid" });
+  assert.equal(existsSync(sentinel), false);
 });
 
-test("bash checker does not execute a leading write, including an unterminated here-document", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "right-shell-check-"));
-  const sentinel = join(cwd, "sentinel");
-  const envScript = join(cwd, "startup.sh");
-  await writeFile(envScript, `echo startup > ${JSON.stringify(sentinel)}\n`);
+test("bash late unmatched quote invalidates the whole script and runs no preceding line", async (t) => {
+  const cwd = workspace(t);
+  const sentinel = join(cwd, "quote-sentinel");
+  const result = await preflight("bash", `printf ran >${shellQuote(sentinel)}\necho "unterminated`, { cwd });
+  assert.equal(result.kind, "invalid");
+  assert.match(result.kind === "invalid" ? result.diagnostic : "", /unexpected EOF|matching/);
+  assert.equal(existsSync(sentinel), false);
+});
+
+test("bash missing here-document terminator is invalid even when the checker exits zero", async (t) => {
+  const cwd = workspace(t);
+  const sentinel = join(cwd, "heredoc-sentinel");
+  const result = await preflight("bash", `printf ran >${shellQuote(sentinel)}\ncat <<EOF\nhello`, { cwd });
+  assert.equal(result.kind, "invalid");
+  assert.match(result.kind === "invalid" ? result.diagnostic : "", /here-document.*end-of-file/);
+  assert.equal(existsSync(sentinel), false);
+});
+
+test("bash unrelated checker warnings do not invalidate input", async (t) => {
+  if (!realBash) return t.skip("bash is unavailable");
+  const cwd = workspace(t);
+  const shell = executable(cwd, "warning-bash", `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  exec ${shellQuote(realBash)} --version
+fi
+echo 'warning: unrelated checker warning' >&2
+exec ${shellQuote(realBash)} "$@"
+`);
+  const result = await preflight("bash", "echo valid", { cwd, shellPath: shell });
+  assert.deepEqual(result, { kind: "valid" });
+});
+
+test("bash checking removes BASH_ENV so startup input cannot execute", async (t) => {
+  const cwd = workspace(t);
+  const sentinel = join(cwd, "bash-env-sentinel");
+  const startup = join(cwd, "startup-env");
+  writeFileSync(startup, `printf startup-ran >${shellQuote(sentinel)}\n`);
   const previous = process.env.BASH_ENV;
-  process.env.BASH_ENV = envScript;
+  process.env.BASH_ENV = startup;
   try {
-    const valid = await checkCommand({ shell: "bash", command: "printf ok", shellPath: "/bin/bash" });
-    assert.equal(valid.kind, "valid");
-    const quote = await checkCommand({
-      shell: "bash",
-      command: `printf sentinel > ${JSON.stringify(sentinel)}\necho "unterminated`,
-      shellPath: "/bin/bash",
-    });
-    assert.equal(quote.kind, "invalid");
-    const here = await checkCommand({
-      shell: "bash",
-      command: `printf sentinel > ${JSON.stringify(sentinel)}\ncat <<EOF\nhello`,
-      shellPath: "/bin/bash",
-    });
-    assert.equal(here.kind, "invalid");
-    if (here.kind === "invalid") assert.match(here.diagnostic, /here-document/);
-    await assert.rejects(stat(sentinel));
+    const result = await preflight("bash", "echo valid", { cwd });
+    assert.deepEqual(result, { kind: "valid" });
   } finally {
     if (previous === undefined) delete process.env.BASH_ENV;
     else process.env.BASH_ENV = previous;
-    await rm(cwd, { recursive: true, force: true });
   }
+  assert.equal(existsSync(sentinel), false);
 });
 
-test("a custom shell and a broken checker are host errors, not repair requests", async () => {
-  const zsh = await checkCommand({ shell: "bash", command: "echo hi", shellPath: "/bin/false" });
-  assert.equal(zsh.kind, "host-error");
-  if (zsh.kind === "host-error") assert.match(zsh.diagnostic, /not Bash/);
-  const missing = await checkCommand({ shell: "bash", command: "echo hi", shellPath: "/no/such/bash" });
-  assert.equal(missing.kind, "host-error");
-  const controller = new AbortController();
-  controller.abort();
-  const cancelled = await checkCommand({ shell: "bash", command: "echo hi", shellPath: "/bin/bash", signal: controller.signal });
-  assert.equal(cancelled.kind, "host-error");
-  if (cancelled.kind === "host-error") assert.match(cancelled.diagnostic, /cancelled/);
-  const prefix = await checkCommand({
-    shell: "bash",
-    command: "echo hi",
-    commandPrefix: "echo \"unterminated",
-    shellPath: "/bin/bash",
-  });
-  assert.equal(prefix.kind, "host-error");
-  if (prefix.kind === "host-error") assert.match(prefix.diagnostic, /prefix/);
+test("bash prefix failures are host setup errors while command syntax failures stay invalid", async (t) => {
+  const cwd = workspace(t);
+  const prefixFailure = await preflight("bash", "echo command", { cwd, prefix: "if true; then" });
+  assert.equal(prefixFailure.kind, "error");
+  assert.match(prefixFailure.kind === "error" ? prefixFailure.diagnostic : "", /prefix|host setup/);
+
+  const commandFailure = await preflight("bash", 'echo "unterminated', { cwd, prefix: "export CHECK_PREFIX=1" });
+  assert.equal(commandFailure.kind, "invalid");
+  assert.match(commandFailure.kind === "invalid" ? commandFailure.diagnostic : "", /unexpected EOF|matching/);
+
+  const bothValid = await preflight("bash", 'printf "%s" "$CHECK_PREFIX"', { cwd, prefix: "export CHECK_PREFIX=1" });
+  assert.deepEqual(bothValid, { kind: "valid" });
 });
 
-test("PowerShell parser receives the command as data", async () => {
-  const engine = join(pwsh, "pwsh");
-  try {
-    await stat(engine);
-  } catch {
-    return;
-  }
-  const sentinel = join(tmpdir(), `right-shell-ps-${process.pid}`);
-  const unicode = "Write-Output 'héllo \"quoted\"'";
-  const valid = await checkCommand({ shell: "powershell", command: unicode, powershellPath: engine });
-  assert.equal(valid.kind, "valid");
-  assert.equal(POWERSHELL_PARSE_HELPER.includes(unicode), false);
-  const pipeline = await checkCommand({ shell: "powershell", command: "Get-ChildItem |", powershellPath: engine });
-  assert.equal(pipeline.kind, "invalid");
-  const unclosed = await checkCommand({
-    shell: "powershell",
-    command: `Set-Content ${JSON.stringify(sentinel)} 'x'\nWrite-Output "unterminated`,
-    powershellPath: engine,
-  });
+test("PowerShell parser accepts Unicode and embedded quotes as data without executing them", async (t) => {
+  if (!realPowerShell) return t.skip("PowerShell is unavailable; set PWSH to a supported engine");
+  const cwd = workspace(t);
+  const sentinel = join(cwd, "powershell-sentinel");
+  const command =
+    "Write-Output 'héllo 世界 🚀 \"embedded\" and ''single'''; " +
+    `New-Item -Path ${powerShellQuote(sentinel)} -ItemType File`;
+  const result = await preflight("powershell", command, { cwd, shellPath: realPowerShell });
+  assert.deepEqual(result, { kind: "valid" });
+  assert.equal(existsSync(sentinel), false);
+});
+
+test("PowerShell parser reports an incomplete pipeline and an unclosed string", async (t) => {
+  if (!realPowerShell) return t.skip("PowerShell is unavailable; set PWSH to a supported engine");
+  const cwd = workspace(t);
+  const incomplete = await preflight("powershell", "Get-ChildItem |", { cwd, shellPath: realPowerShell });
+  assert.equal(incomplete.kind, "invalid");
+  assert.match(incomplete.kind === "invalid" ? incomplete.diagnostic : "", /empty pipe|pipeline/i);
+
+  const unclosed = await preflight("powershell", 'Write-Output "unclosed', { cwd, shellPath: realPowerShell });
   assert.equal(unclosed.kind, "invalid");
-  await assert.rejects(readFile(sentinel, "utf8"));
-  const missing = await checkCommand({ shell: "powershell", command: "Get-ChildItem", powershellPath: "/bin/bash" });
-  assert.equal(missing.kind, "host-error");
+  assert.match(unclosed.kind === "invalid" ? unclosed.diagnostic : "", /string|terminator/i);
+});
+
+test("bash unsupported dialects and startup failures are checker errors, not command defects", async (t) => {
+  const cwd = workspace(t);
+  const sentinel = join(cwd, "unchecked-bash-sentinel");
+  const command = `printf unchecked >${shellQuote(sentinel)}`;
+  const unsupported = executable(cwd, "not-bash", "#!/bin/sh\nexit 0\n");
+
+  const dialect = await preflight("bash", command, { cwd, shellPath: unsupported });
+  assert.equal(dialect.kind, "error");
+  assert.match(dialect.kind === "error" ? dialect.diagnostic : "", /unsupported|expected GNU bash/i);
+
+  const missing = await preflight("bash", command, { cwd, shellPath: join(cwd, "missing-bash") });
+  assert.equal(missing.kind, "error");
+  assert.match(missing.kind === "error" ? missing.diagnostic : "", /not found/);
+  assert.equal(existsSync(sentinel), false);
+});
+
+test("bash checker timeout and cancellation are separate from invalid syntax", async (t) => {
+  const cwd = workspace(t);
+  const shell = executable(cwd, "hanging-bash", `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo 'GNU bash, version 5.0(1)-release'
+  exit 0
+fi
+while :; do :; done
+`);
+  const timed = await preflight("bash", "echo valid", { cwd, shellPath: shell, timeoutMs: 60 });
+  assert.equal(timed.kind, "error");
+  assert.match(timed.kind === "error" ? timed.diagnostic : "", /timed out/);
+
+  const controller = new AbortController();
+  const running = preflight("bash", "echo valid", { cwd, shellPath: shell, signal: controller.signal });
+  setTimeout(() => controller.abort(), 25);
+  await assert.rejects(running, (error) => {
+    assert.equal((error as Error).name, "AbortError");
+    return true;
+  });
+});
+
+test("PowerShell unsupported engines, startup failure and timeout are checker errors", async (t) => {
+  if (!realBash) return t.skip("bash is unavailable as a non-PowerShell fixture");
+  const cwd = workspace(t);
+  const sentinel = join(cwd, "unchecked-powershell-sentinel");
+  const command = `New-Item -Path ${powerShellQuote(sentinel)} -ItemType File`;
+
+  const dialect = await preflight("powershell", command, { cwd, shellPath: realBash });
+  assert.equal(dialect.kind, "error");
+  assert.match(dialect.kind === "error" ? dialect.diagnostic : "", /failed|unsupported/i);
+
+  const missing = await preflight("powershell", command, { cwd, shellPath: join(cwd, "missing-pwsh") });
+  assert.equal(missing.kind, "error");
+  assert.match(missing.kind === "error" ? missing.diagnostic : "", /not found/);
+
+  const hanging = executable(cwd, "hanging-pwsh", "#!/bin/sh\nwhile :; do :; done\n");
+  const timed = await preflight("powershell", command, { cwd, shellPath: hanging, timeoutMs: 60 });
+  assert.equal(timed.kind, "error");
+  assert.match(timed.kind === "error" ? timed.diagnostic : "", /timed out/);
+  assert.equal(existsSync(sentinel), false);
 });

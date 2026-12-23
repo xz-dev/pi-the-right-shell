@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { getModel } from "@earendil-works/pi-ai/compat";
+import {
+  createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager,
+  type ExtensionFactory, type CreateAgentSessionOptions,
+} from "@earendil-works/pi-coding-agent";
+
+export function workspace(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "pi-right-shell-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+export async function host(t: TestContext, factory: ExtensionFactory, settings: Parameters<typeof SettingsManager.inMemory>[0] = {},
+  options: CreateAgentSessionOptions = {}) {
+  const cwd = options.cwd ?? workspace(t);
+  const agentDir = join(cwd, "agent");
+  const settingsManager = SettingsManager.inMemory(settings);
+  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager,
+    extensionFactories: [factory], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({
+    cwd, agentDir, settingsManager, resourceLoader, model: getModel("anthropic", "claude-haiku-4-5")!,
+    sessionManager: SessionManager.inMemory(cwd), ...options,
+  });
+  t.after(() => session.dispose());
+  const errors: string[] = [];
+  await session.bindExtensions({ onError: (e) => errors.push(e.error) });
+  assert.deepEqual(errors, []);
+  function tool(name = "bash") {
+    const found = session.agent.state.tools.find((item) => item.name === name);
+    assert.ok(found, `missing ${name}`);
+    return found;
+  }
+  return { session, cwd, tool };
+}

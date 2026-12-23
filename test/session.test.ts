@@ -9,8 +9,8 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { createShellHistoryTool } from "../src/history-tool.ts";
-import { HISTORY_TYPE, HISTORY_VERSION } from "../src/history.ts";
+import { HISTORY_TYPE } from "../src/history.ts";
+const HISTORY_VERSION = 1; // Existing sessions from before the host ownership fix.
 
 const model = {
   id: "scripted",
@@ -25,7 +25,7 @@ const model = {
   maxTokens: 1000,
 };
 
-test("an isolated session installs repair only when ownership is off and resumes history", async () => {
+test("both ownership settings install repair and resume existing history", async () => {
   const previous = process.env.PI_NO_PROCESS_OWNERSHIP;
   process.env.PI_NO_PROCESS_OWNERSHIP = "1";
   const cwd = await mkdtemp(join(tmpdir(), "right-shell-session-"));
@@ -95,7 +95,7 @@ test("an isolated session installs repair only when ownership is off and resumes
       });
       await owned.session.bindExtensions({});
       const ownedBash = owned.session.agent.state.tools.find((tool) => tool.name === "bash");
-      assert.equal(JSON.stringify(ownedBash?.parameters).includes("skipCheck"), false);
+      assert.match(JSON.stringify(ownedBash?.parameters), /skipCheck/);
       assert.ok(owned.session.agent.state.tools.some((tool) => tool.name === "shell_history"));
     } finally {
       await rm(ownedDir, { recursive: true, force: true });
@@ -110,8 +110,6 @@ test("an isolated session installs repair only when ownership is off and resumes
 });
 
 test("documented unload leaves stored history unread by the native tool", async () => {
-  const tool = createShellHistoryTool();
-  assert.equal(tool.name, "shell_history");
   const session = SessionManager.inMemory("/tmp");
   session.appendCustomEntry(HISTORY_TYPE, {
     version: HISTORY_VERSION,

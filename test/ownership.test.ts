@@ -8,11 +8,16 @@ test("ownership opt-out is the host's explicit PI_NO_PROCESS_OWNERSHIP=1", () =>
   assert.equal(ownershipOptOutFromEnv({ PI_NO_PROCESS_OWNERSHIP: "1" }), true);
 });
 
-test("enabled ownership keeps both native backends", () => {
-  const plan = planShellInstallation({
-    ownershipOptOut: false,
-    activeTools: ["read", "bash", "powershell", "process_list", "process_kill"],
-  });
+test("default ownership wraps active tools on both supported hosts", () => {
+  for (const version of ["1.10.0", "1.10.0-xz.520.1.ga499f530"]) {
+    const plan = planShellInstallation({ version, activeTools: ["read", "bash", "powershell", "process_list"] });
+    assert.deepEqual(plan.wrap, ["bash", "powershell"]);
+    assert.equal(plan.limitation, undefined);
+  }
+});
+
+test("older downstream builds keep process cleanup on the built-ins", () => {
+  const plan = planShellInstallation({ version: "1.10.0-xz.499.1.g94df55f7", activeTools: ["bash", "powershell"] });
   assert.deepEqual(plan.wrap, []);
   assert.match(plan.limitation ?? "", /process cleanup/);
 });

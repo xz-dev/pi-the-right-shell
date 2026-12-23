@@ -1,34 +1,27 @@
-export type ShellName = "bash" | "powershell";
+import { VERSION } from "@earendil-works/pi-coding-agent";
 
+export type ShellName = "bash" | "powershell";
 export interface InstallationPlan {
-  /** Shells whose agent-facing tools this extension replaces. */
   readonly wrap: readonly ShellName[];
-  /** Set when the native tools stay in place. */
   readonly limitation?: string;
 }
 
-const OWNERSHIP_LIMITATION =
-  "Process ownership is enabled, and this extension cannot receive the host process registry. Native bash and powershell stay in place so process cleanup is not replaced by an unmanaged backend. Start Pi with --no-process-ownership (PI_NO_PROCESS_OWNERSHIP=1) to install command repair.";
-
-/**
- * The host enables process ownership unless PI_NO_PROCESS_OWNERSHIP=1, and it
- * injects that registry only into the built-in shell definitions. An extension
- * cannot see the registry, so wrapping while ownership is on would drop cleanup.
- * Only tools the host already activated are wrapped, so a disabled shell stays disabled.
- */
+// Older downstream releases attached cleanup only to built-ins. 520 is the verified baseline.
 export function planShellInstallation(input: {
-  readonly ownershipOptOut: boolean;
   readonly activeTools: readonly string[];
+  readonly version?: string;
+  /** @deprecated The host owns process cleanup. No opt-out is required. */
+  readonly ownershipOptOut?: boolean;
 }): InstallationPlan {
-  if (!input.ownershipOptOut) {
-    return { wrap: [], limitation: OWNERSHIP_LIMITATION };
+  const fork = /^(\d+)\.(\d+)\.\d+-xz\.(\d+)/.exec(input.version ?? VERSION);
+  if (fork && +fork[1] === 1 && (+fork[2] < 10 || (+fork[2] === 10 && +fork[3] < 520))) {
+    return { wrap: [], limitation: "Upgrade xz Pi to 1.10.0-xz.520 or newer. Keeping the native shell tools for process cleanup." };
   }
-  const wrap: ShellName[] = [];
-  if (input.activeTools.includes("bash")) wrap.push("bash");
-  if (input.activeTools.includes("powershell")) wrap.push("powershell");
-  return { wrap };
+  const shells: ShellName[] = ["bash", "powershell"];
+  return { wrap: shells.filter((shell) => input.activeTools.includes(shell)) };
 }
 
+/** @deprecated Kept for existing SDK callers. Installation never reads this switch. */
 export function ownershipOptOutFromEnv(env: NodeJS.ProcessEnv): boolean {
   return env.PI_NO_PROCESS_OWNERSHIP === "1";
 }

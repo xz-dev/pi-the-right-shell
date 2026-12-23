@@ -1,241 +1,288 @@
-import { spawn, type SpawnOptions } from "node:child_process";
-import { constants } from "node:fs";
-import { access } from "node:fs/promises";
-import { basename } from "node:path";
-import { getShellConfig } from "@earendil-works/pi-coding-agent";
-import type { ShellName } from "./ownership.ts";
+import { spawn } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { getPowerShellConfig, getShellConfig } from "@earendil-works/pi-coding-agent";
 
-const CHECK_TIMEOUT_MS = 10_000;
-const HERE_DOCUMENT_WARNING = /warning: here-document at line \d+ delimited by end-of-file/;
+export type PreflightShell = "bash" | "powershell";
+export interface PreflightOptions {
+  cwd: string;
+  shellPath?: string;
+  prefix?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+export type PreflightResult =
+  | { kind: "valid" }
+  | { kind: "invalid" | "error"; diagnostic: string };
 
-export type CheckResult =
-  | { readonly kind: "valid" }
-  | { readonly kind: "invalid"; readonly diagnostic: string }
-  | { readonly kind: "host-error"; readonly diagnostic: string };
+type CheckResult = PreflightResult;
 
-export interface CheckRequest {
-  readonly shell: ShellName;
-  readonly command: string;
-  readonly commandPrefix?: string;
-  readonly shellPath?: string;
-  readonly signal?: AbortSignal;
-  readonly powershellPath?: string;
+interface ProcessOutcome {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  spawnError?: Error;
 }
 
-/** Fixed parser. The command is passed only as environment data, never spliced into this text. */
-export const POWERSHELL_PARSE_HELPER = `
-$ErrorActionPreference = 'Stop'
-$command = [Environment]::GetEnvironmentVariable('PI_RIGHT_SHELL_PARSE_INPUT')
-if ($null -eq $command) { Write-Output 'checker did not receive command text'; exit 2 }
-$tokens = $null
-$parseErrors = $null
-[void][System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors -and $parseErrors.Count -gt 0) {
-  foreach ($parseError in $parseErrors) {
-    Write-Output ('{0}:{1}:{2}' -f $parseError.Extent.StartLineNumber, $parseError.Extent.StartColumnNumber, $parseError.Message)
+const DEFAULT_TIMEOUT_MS = 5_000;
+const MAX_DIAGNOSTIC_CHARS = 4_000;
+const POWERSHELL_OK = "PI_THE_RIGHT_SHELL_PARSE_OK";
+const POWERSHELL_ERRORS = "PI_THE_RIGHT_SHELL_PARSE_ERRORS:";
+// The command under check is stdin data. It is never concatenated into this fixed program.
+const POWERSHELL_HELPER = 'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; ' +
+  '$inputStream = [Console]::OpenStandardInput(); $memory = New-Object System.IO.MemoryStream; ' +
+  '$inputStream.CopyTo($memory); $text = [System.Text.Encoding]::UTF8.GetString($memory.ToArray()); ' +
+  '$tokens = $null; $errors = $null; ' +
+  '[void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors); ' +
+  'if ($errors.Count -gt 0) { $items = @(); foreach ($parseError in $errors) { ' +
+  '$items += [ordered]@{ message = $parseError.Message; line = $parseError.Extent.StartLineNumber; column = $parseError.Extent.StartColumnNumber; endLine = $parseError.Extent.EndLineNumber; endColumn = $parseError.Extent.EndColumnNumber } }; ' +
+  `Write-Output ('${POWERSHELL_ERRORS}' + (ConvertTo-Json -InputObject $items -Compress)); exit 2 }; ` +
+  `Write-Output '${POWERSHELL_OK}'; exit 0`;
+const POWERSHELL_ARGS = ["-NoProfile", "-NonInteractive", "-Command", POWERSHELL_HELPER];
+const HEREDOC_EOF_WARNING = /warning: here-document at line \d+ delimited by end-of-file/;
+
+export async function preflight(
+  shell: "bash" | "powershell",
+  command: string,
+  options: PreflightOptions,
+): Promise<PreflightResult> {
+  throwIfAborted(options.signal);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return { kind: "error", diagnostic: "Preflight timeoutMs must be a positive finite number." };
   }
-  exit 1
-}
-exit 0
-`.trim();
-
-export function effectiveScript(command: string, commandPrefix?: string): string {
-  return commandPrefix ? `${commandPrefix}\n${command}` : command;
+  return shell === "bash" ? preflightBash(command, options, timeoutMs) : preflightPowerShell(command, options, timeoutMs);
 }
 
-function bashDialect(shellPath: string): boolean {
-  const name = basename(shellPath).toLowerCase();
-  return name === "bash" || name === "bash.exe";
+async function preflightBash(command: string, options: PreflightOptions, timeoutMs: number): Promise<PreflightResult> {
+  const resolved = resolveBashShell(options.shellPath);
+  if ("error" in resolved) return { kind: "error", diagnostic: resolved.error };
+
+  const dialect = await probeBashDialect(resolved.shell, options, timeoutMs);
+  if (dialect) return { kind: "error", diagnostic: dialect };
+
+  const effective = options.prefix ? `${options.prefix}\n${command}` : command;
+  const result = await checkBashScript(resolved.shell, effective, options, timeoutMs);
+  if (result.kind !== "invalid" || !options.prefix) return result;
+
+  // A prefix belongs to the host, not to the editable command. If it cannot stand as valid
+  // shell syntax and the effective script still fails, this is host setup rather than a command defect.
+  const prefixResult = await checkBashScript(resolved.shell, options.prefix, options, timeoutMs);
+  if (prefixResult.kind === "error") return prefixResult;
+  if (prefixResult.kind === "invalid") {
+    return {
+      kind: "error",
+      diagnostic: boundDiagnostic(`Bash command prefix failed syntax checking; this is host setup, not the submitted command.\n${prefixResult.diagnostic}`),
+    };
+  }
+  return result;
 }
 
-function powershellDialect(shellPath: string): boolean {
-  const name = basename(shellPath).toLowerCase();
-  return name === "pwsh" || name === "pwsh.exe" || name === "powershell" || name === "powershell.exe";
-}
-
-async function findOnPath(names: readonly string[]): Promise<string | undefined> {
-  const entries = (process.env.PATH ?? "").split(":").filter(Boolean);
-  for (const name of names) {
-    for (const entry of entries) {
-      const candidate = `${entry}/${name}`;
-      try {
-        await access(candidate, constants.X_OK);
-        return candidate;
-      } catch {
-        // Keep looking.
-      }
-    }
+async function probeBashDialect(shell: string, options: PreflightOptions, timeoutMs: number): Promise<string | undefined> {
+  // Bash invoked as sh selects a different dialect but prints the same --version.
+  if (/(^|[/\\])sh(?:\.exe)?$/i.test(shell)) return `Unsupported Bash dialect at ${shell}.`;
+  const probe = await runProcess(shell, ["--version"], "", options, timeoutMs);
+  if (probe.timedOut) return `Bash dialect probe timed out after ${timeoutMs} ms for ${shell}.`;
+  if (probe.spawnError) return `Bash syntax checker failed to start: ${probe.spawnError.message}`;
+  if (probe.code !== 0 || !/^GNU bash, version /m.test(probe.stdout)) {
+    const detail = firstDetail(probe.stderr, probe.stdout, probe.code, probe.signal);
+    return `Unsupported Bash dialect at ${shell}: expected GNU bash.${detail ? ` ${detail}` : ""}`;
   }
   return undefined;
 }
 
-export function interpretBashCheck(exitCode: number | null, stderr: string): CheckResult {
-  if (HERE_DOCUMENT_WARNING.test(stderr)) {
-    return { kind: "invalid", diagnostic: stderr.trim() || "Unterminated here-document." };
+async function checkBashScript(shell: string, script: string, options: PreflightOptions, timeoutMs: number): Promise<CheckResult> {
+  const result = await runProcess(shell, ["--noprofile", "--norc", "-n"], script, options, timeoutMs);
+  if (result.timedOut) return { kind: "error", diagnostic: `Bash syntax checker timed out after ${timeoutMs} ms.` };
+  if (result.spawnError) return { kind: "error", diagnostic: `Bash syntax checker failed to start: ${result.spawnError.message}` };
+  if (result.code === null) {
+    return { kind: "error", diagnostic: `Bash syntax checker terminated by signal ${result.signal ?? "unknown"}.` };
   }
-  if (exitCode === 0) return { kind: "valid" };
-  return { kind: "invalid", diagnostic: stderr.trim() || `Bash syntax check exited ${exitCode ?? "without a status"}.` };
+  const stderr = result.stderr.trim();
+  if (result.code === 0) {
+    if (HEREDOC_EOF_WARNING.test(result.stderr)) {
+      return { kind: "invalid", diagnostic: boundDiagnostic(`Bash syntax error:\n${stderr}`) };
+    }
+    // bash -n can emit warnings unrelated to syntax validity; they are not command defects.
+    return { kind: "valid" };
+  }
+  if (result.code !== 2 || !stderr) {
+    return {
+      kind: "error",
+        diagnostic: `Bash syntax checker failed (status ${result.code}).`,
+    };
+  }
+  return { kind: "invalid", diagnostic: boundDiagnostic(`Bash syntax error:\n${stderr}`) };
 }
 
-interface ProcessResult {
-  readonly exitCode: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly error?: "spawn" | "timeout" | "cancelled";
-  readonly message?: string;
+async function preflightPowerShell(command: string, options: PreflightOptions, timeoutMs: number): Promise<PreflightResult> {
+  const resolved = resolvePowerShell(options.shellPath);
+  if ("error" in resolved) return { kind: "error", diagnostic: resolved.error };
+
+  const result = await runProcess(resolved.shell, POWERSHELL_ARGS, command, options, timeoutMs);
+  if (result.timedOut) return { kind: "error", diagnostic: `PowerShell syntax checker timed out after ${timeoutMs} ms.` };
+  if (result.spawnError) return { kind: "error", diagnostic: `PowerShell syntax checker failed to start: ${result.spawnError.message}` };
+  if (result.code === 0 && result.stdout.trim() === POWERSHELL_OK) return { kind: "valid" };
+  if (result.code === 2) {
+    const invalid = parsePowerShellDiagnostic(result.stdout);
+    if (invalid) return { kind: "invalid", diagnostic: invalid };
+  }
+  const detail = firstDetail(result.stderr, result.stdout, result.code, result.signal);
+  return {
+    kind: "error",
+    diagnostic: boundDiagnostic(`PowerShell syntax checker failed or has an unsupported dialect.${detail ? ` ${detail}` : ""}`),
+  };
 }
 
-function runProcess(
-  command: string,
-  args: readonly string[],
-  options: SpawnOptions & { input?: string; timeoutMs?: number; signal?: AbortSignal },
-): Promise<ProcessResult> {
-  return new Promise((resolve) => {
-    if (options.signal?.aborted) {
-      resolve({ exitCode: null, stdout: "", stderr: "", error: "cancelled", message: "Command checking was cancelled. Nothing ran." });
-      return;
+function parsePowerShellDiagnostic(stdout: string): string | undefined {
+  const line = stdout.split(/\r?\n/).find((item) => item.startsWith(POWERSHELL_ERRORS));
+  if (!line) return undefined;
+  try {
+    const value: unknown = JSON.parse(line.slice(POWERSHELL_ERRORS.length));
+    if (!Array.isArray(value) || value.length === 0) return undefined;
+    const parts: string[] = [];
+    for (const item of value.slice(0, 10)) {
+      if (typeof item !== "object" || item === null) return undefined;
+      const parseError = item as Record<string, unknown>;
+      if (typeof parseError.message !== "string" || typeof parseError.line !== "number" || typeof parseError.column !== "number") {
+        return undefined;
+      }
+      parts.push(`line ${parseError.line}, column ${parseError.column}: ${parseError.message.replace(/\s+/g, " ").trim()}`);
     }
-    let child;
-    try {
-      child = spawn(command, args, { ...options, stdio: ["pipe", "pipe", "pipe"] });
-    } catch (error) {
-      resolve({
-        exitCode: null,
-        stdout: "",
-        stderr: "",
-        error: "spawn",
-        message: error instanceof Error ? error.message : "Checker failed to start.",
-      });
-      return;
-    }
-    let stdout = "";
-    let stderr = "";
+    const remaining = value.length > parts.length ? `; and ${value.length - parts.length} more parse error(s)` : "";
+    return boundDiagnostic(`PowerShell syntax error: ${parts.join("; ")}${remaining}`);
+  } catch {
+    return undefined;
+  }
+}
+
+interface RunOptions {
+  cwd: string;
+  signal?: AbortSignal;
+}
+
+async function runProcess(
+  file: string,
+  args: string[],
+  input: string,
+  options: RunOptions,
+  timeoutMs: number,
+): Promise<ProcessOutcome> {
+  throwIfAborted(options.signal);
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, {
+      cwd: options.cwd,
+      env: checkerEnvironment(),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let timedOut = false;
+    let aborted = false;
     let settled = false;
-    const finish = (result: ProcessResult) => {
+
+    const finish = (outcome: ProcessOutcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
-      resolve(result);
+      if (aborted || options.signal?.aborted) {
+        reject(abortError(options.signal));
+        return;
+      }
+      resolve(outcome);
+    };
+    const onAbort = () => {
+      aborted = true;
+      child.kill("SIGKILL");
     };
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill("SIGKILL");
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.once("error", (error) => {
       finish({
-        exitCode: null,
-        stdout,
-        stderr,
-        error: "timeout",
-        message: "Command checking timed out. Nothing ran.",
+        code: null, signal: null, timedOut, spawnError: error,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
       });
-    }, options.timeoutMs ?? CHECK_TIMEOUT_MS);
-    const onAbort = () => {
-      child.kill("SIGKILL");
+    });
+    child.once("close", (code, signal) => {
       finish({
-        exitCode: null,
-        stdout,
-        stderr,
-        error: "cancelled",
-        message: "Command checking was cancelled. Nothing ran.",
+        code, signal, timedOut,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
       });
-    };
+    });
     options.signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr?.on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-    child.on("error", (error) => {
-      finish({ exitCode: null, stdout, stderr, error: "spawn", message: error.message });
-    });
-    child.on("close", (code) => {
-      finish({ exitCode: code, stdout, stderr });
-    });
-    if (options.input !== undefined) child.stdin?.end(options.input);
-    else child.stdin?.end();
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
   });
 }
 
-async function checkBash(script: string, shellPath: string, signal?: AbortSignal): Promise<CheckResult> {
-  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: "C" };
+function checkerEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, LANG: "C", LC_ALL: "C" };
+  // bash sources BASH_ENV even for many non-interactive invocations; ENV is the POSIX-shell equivalent.
   delete env.BASH_ENV;
-  const result = await runProcess(shellPath, ["--noprofile", "--norc", "-n"], { env, input: script, signal });
-  if (result.error) {
-    return { kind: "host-error", diagnostic: result.message ?? "Bash syntax checker failed. Nothing ran." };
-  }
-  return interpretBashCheck(result.exitCode, result.stderr);
+  delete env.ENV;
+  return env;
 }
 
-async function checkPowerShell(script: string, engine: string, signal?: AbortSignal): Promise<CheckResult> {
-  if (POWERSHELL_PARSE_HELPER.includes(script)) {
-    return { kind: "host-error", diagnostic: "PowerShell checker refused to embed the command. Nothing ran." };
-  }
-  const env = { ...process.env, PI_RIGHT_SHELL_PARSE_INPUT: script };
-  const result = await runProcess(
-    engine,
-    ["-NoProfile", "-NonInteractive", "-Command", POWERSHELL_PARSE_HELPER],
-    { env, signal },
-  );
-  if (result.error) {
-    return { kind: "host-error", diagnostic: result.message ?? "PowerShell parser failed. Nothing ran." };
-  }
-  if (result.exitCode === 0) return { kind: "valid" };
-  const diagnostic = (result.stdout || result.stderr).trim() || `PowerShell parser exited ${result.exitCode ?? "without a status"}.`;
-  if (result.exitCode === 2) return { kind: "host-error", diagnostic: `${diagnostic} Nothing ran.` };
-  return { kind: "invalid", diagnostic };
+function abortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason;
+  const error = new Error("This operation was aborted");
+  error.name = "AbortError";
+  return error;
 }
 
-/**
- * Syntax-check the effective script. A failed checker, an unsupported shell, or
- * an invalid configured prefix is a host error: nothing runs and nothing is sent
- * for repair. The prefix is not rewritten.
- */
-export async function checkCommand(request: CheckRequest): Promise<CheckResult> {
-  if (request.signal?.aborted) {
-    return { kind: "host-error", diagnostic: "Command checking was cancelled. Nothing ran." };
-  }
-  if (request.shell === "bash") {
-    let shellPath = request.shellPath;
-    if (!shellPath) {
-      try {
-        shellPath = getShellConfig().shell;
-      } catch (error) {
-        return {
-          kind: "host-error",
-          diagnostic: `${error instanceof Error ? error.message : "Bash is unavailable."} Nothing ran.`,
-        };
-      }
-    }
-    if (!bashDialect(shellPath)) {
-      return {
-        kind: "host-error",
-        diagnostic: `Shell ${shellPath} is not Bash. The command was not checked with another dialect, and nothing ran.`,
-      };
-    }
-    if (request.commandPrefix) {
-      const prefix = await checkBash(request.commandPrefix, shellPath, request.signal);
-      if (prefix.kind === "host-error") return prefix;
-      if (prefix.kind === "invalid") {
-        return {
-          kind: "host-error",
-          diagnostic: `The configured Bash prefix is invalid (${prefix.diagnostic}). It was not rewritten, and nothing ran.`,
-        };
-      }
-    }
-    return checkBash(effectiveScript(request.command, request.commandPrefix), shellPath, request.signal);
-  }
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw abortError(signal);
+}
 
-  const engine = request.powershellPath ?? (await findOnPath(["pwsh", "pwsh.exe", "powershell", "powershell.exe"]));
-  if (!engine) {
-    return { kind: "host-error", diagnostic: "PowerShell parser is unavailable. Nothing ran." };
+function resolveBashShell(customShellPath?: string): { shell: string } | { error: string } {
+  try {
+    return { shell: getShellConfig(customShellPath).shell };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
   }
-  if (!powershellDialect(engine)) {
-    return {
-      kind: "host-error",
-      diagnostic: `Shell ${engine} is not PowerShell. The command was not checked with another dialect, and nothing ran.`,
-    };
+}
+
+function resolvePowerShell(customShellPath?: string): { shell: string } | { error: string } {
+  if (customShellPath) {
+    return shellPathExists(customShellPath)
+      ? { shell: customShellPath }
+      : { error: `PowerShell syntax checker not found: ${customShellPath}` };
   }
-  return checkPowerShell(effectiveScript(request.command, request.commandPrefix), engine, request.signal);
+  try {
+    return { shell: getPowerShellConfig().shell };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { error: process.platform === "win32" ? message : `PowerShell preflight is unsupported without an explicit shellPath. ${message}` };
+  }
+}
+
+function shellPathExists(path: string): boolean {
+  try {
+    accessSync(path, constants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function firstDetail(stderr: string, stdout: string, code: number | null, signal: NodeJS.Signals | null): string {
+  const detail = (stderr.trim() || stdout.trim()).slice(0, MAX_DIAGNOSTIC_CHARS);
+  if (detail) return detail;
+  if (code !== null) return `Checker exited with status ${code}.`;
+  if (signal) return `Checker terminated by signal ${signal}.`;
+  return "";
+}
+
+function boundDiagnostic(diagnostic: string): string {
+  return diagnostic.length <= MAX_DIAGNOSTIC_CHARS ? diagnostic : `${diagnostic.slice(0, MAX_DIAGNOSTIC_CHARS)}…`;
 }
