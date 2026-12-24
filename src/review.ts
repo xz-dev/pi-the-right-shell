@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import { cleanupSessionResources, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { convertToLlm, SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Call } from "./native.ts";
 import { getJudgmentService, type JsonObject } from "./jev.ts";
@@ -170,8 +170,10 @@ export function capture(pi: ExtensionAPI, call: Call) {
   const block = pi.getSettings().images?.blockImages === true;
   return (signal: AbortSignal, current: () => boolean) => {
     const child = SessionManager.inMemory(cwd, { parentSession }, entries);
+    const sessionId = child.getSessionId();
+    if (!sessionId || sessionId === parent.getSessionId()) throw new Error("Invalid private review session ID");
     let previous: string | undefined;
-    return async (evidence: Evidence) => {
+    const review = async (evidence: Evidence) => {
       const unified = input as UnifiedInput;
       const text = JSON.stringify({
         shell,
@@ -189,7 +191,7 @@ export function capture(pi: ExtensionAPI, call: Call) {
       }
       const reply = await modelRegistry.streamSimple(model, {
         systemPrompt, messages: messages(child, block), tools: [submit],
-      }, { sessionId: child.getSessionId(), reasoning: thinking === "off" ? undefined : thinking,
+      }, { sessionId, reasoning: thinking === "off" ? undefined : thinking,
         signal, maxRetries: 0 }).result();
       if (!current()) return;
       pi.appendUsage({ kind: "shell-review", provider: model.provider, model: model.id, usage: reply.usage });
@@ -200,5 +202,6 @@ export function capture(pi: ExtensionAPI, call: Call) {
       previous = tool.id;
       return value;
     };
+    return { review, release: () => cleanupSessionResources(sessionId) };
   };
 }

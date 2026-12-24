@@ -11,6 +11,28 @@ import { preflight } from "../src/preflight.ts";
 import { spawnSync } from "node:child_process";
 
 for (const flavor of ["official", "fork"]) for (const jev of [false, true]) {
+  if (!jev) test(`real ${flavor} loader releases the private provider timer before exit`, t => {
+    if (flavor === "fork" && !process.env.PI_FORK_BIN) return t.skip("Set PI_FORK_BIN to the downstream executable");
+    const cwd = workspace(t);
+    const args = flavor === "fork" ? [] : [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
+    args.push("--offline", "-ne", "-ns", "-np", "-nc", "--no-themes", "--no-session", "-e", resolve("index.ts"),
+      "-e", resolve("test/provider.ts"), "--provider", "right-shell-test", "--model", "script", "-p", "probe");
+    const child = spawnSync(flavor === "fork" ? process.env.PI_FORK_BIN! : process.execPath, args, {
+      cwd, timeout: 20000, encoding: "utf8", env: { HOME: cwd, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR,
+        PI_CODING_AGENT_DIR: join(cwd, "agent"), PI_OFFLINE: "1", SHELL_PROBE_PHASE: "cleanup" },
+    });
+    const ended = Date.now();
+    assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+    const records = child.stderr.split("\n").filter(s => s.startsWith("PROBE:")).map(s => JSON.parse(s.slice(6)));
+    const settled = records.find(r => r.settled);
+    assert.ok(settled, child.stderr);
+    t.diagnostic(`settled=${settled.settled} retained=${settled.retained} exit=${child.status} after ${ended - settled.settled}ms`);
+    assert.equal(records.filter(r => r.opened).length, 1);
+    assert.equal(settled.reviews, 2);
+    assert.equal(records.find(r => r.id === "probe-cleanup").result.structuredContent.output, "ok");
+    assert.equal(settled.retained, 0);
+    assert.ok(ended - settled.settled < 5000);
+  });
   test(`real ${flavor} loader (Jev ${jev ? "enabled" : "absent"}): repair, preserve failures, resume paged history and unload`, (t) => {
     if (jev && !process.env.PI_JEV_ENTRY) return t.skip("Set PI_JEV_ENTRY to pi-llm-as-jev/src/index.ts");
     const fork = flavor === "fork";

@@ -76,6 +76,7 @@ async function checked(pi: ExtensionAPI, call: Call, auth: ReturnType<typeof per
   const trace: Trace = { toolCallId: id, shell, original, steps: [], corrections: 0, outcome: "stopped" };
   const { steps } = trace;
   let open: ReturnType<typeof capture>;
+  let continuation: ReturnType<NonNullable<typeof open>> | undefined;
   try { open = capture(pi, call); } catch { /* A missing snapshot disables review, not checked execution. */ }
   let last: { command: string; result: Result; count: number } | undefined;
   const setup = call.input.shell === undefined && shell === "bash"
@@ -152,7 +153,6 @@ async function checked(pi: ExtensionAPI, call: Call, auth: ReturnType<typeof per
       reviewed = true;
       const inquiry = await runMemoryPrivateInquiry({ wholeAttemptLimit: 1, signal, isCurrent: current,
         async runAttempt() {
-          let review: ReturnType<NonNullable<typeof open>> | undefined;
           while (evidence && trace.corrections < 3 && current()) {
             const prior = [setup, ...replay.outstanding].join("\n");
             const verdict = await judge(call, { ...evidence, prior }, signal);
@@ -160,8 +160,8 @@ async function checked(pi: ExtensionAPI, call: Call, auth: ReturnType<typeof per
             steps.push(verdict === "fallback" ? "Jev unavailable: main model fallback" : `Jev: ${verdict}`);
             if (verdict === "ACCEPT") { trace.outcome = "accepted"; break; }
             if (!open) return { kind: "setup-error", error: "No parent snapshot or model" };
-            review ??= open(signal, current);
-            const decision = await review({ ...evidence, verdict, prior });
+            continuation ??= open(signal, current);
+            const decision = await continuation.review({ ...evidence, verdict, prior });
             if (!current()) return { kind: "cancelled" };
             if (!decision) return { kind: "invalid", error: "Invalid submission" };
             steps.push(`${decision.action}: ${decision.reason}`);
@@ -210,6 +210,11 @@ async function checked(pi: ExtensionAPI, call: Call, auth: ReturnType<typeof per
     const result = decorate(last.result, original, last.command, last.count, id);
     return warning ? { ...result, content: [{ type: "text", text: warning }, ...result.content] } : result;
   } finally {
+    // The provider keeps resources by child ID even after the parent branch becomes stale.
+    try { continuation?.release(); } catch {
+      steps.push("Private session resource cleanup failed");
+      console.warn("pi-the-right-shell: private session resource cleanup failed");
+    }
     if (reviewed && current()) saveTrace(pi, trace);
   }
 }
