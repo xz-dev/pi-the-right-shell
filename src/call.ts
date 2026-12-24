@@ -1,10 +1,13 @@
+import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { runMemoryPrivateInquiry } from "pi-extension-utils/private-inquiry-feedback";
 import { decorate, saveTrace, type Trace } from "./history.ts";
-import type { Call, Result, WrappedShellOptions } from "./wrap.ts";
+import type { Call, Result } from "./native.ts";
+import type { WrappedShellOptions } from "./wrap.ts";
 import type { permissions } from "./permissions.ts";
 import { preflight } from "./preflight.ts";
-import { before, restore } from "./replay.ts";
-import { capture, type Evidence } from "./review.ts";
+import { checkedSyntax } from "./interpreters.ts";
+import { exitCode, output, recovery, type Plan } from "./replay.ts";
+import { capture, judge, type Evidence } from "./review.ts";
 
 function failure(text: string): Result {
   return { content: [{ type: "text", text }], details: undefined, isError: true };
@@ -38,7 +41,7 @@ function correction(original: string, next: string) {
 }
 
 export async function checked(options: WrappedShellOptions, call: Call, auth: ReturnType<typeof permissions>, signal: AbortSignal): Promise<Result> {
-  const { hooks, lease } = options;
+  const { hooks } = options;
   const { ctx, id, shell, input: { command: original } } = call;
   const parent = ctx.sessionManager;
   const session = parent.getSessionId();
@@ -48,25 +51,35 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
   const trace: Trace = { toolCallId: id, shell, original, steps: [], corrections: 0, outcome: "stopped" };
   const { steps } = trace;
   let open: ReturnType<typeof capture>;
+  let continuation: ReturnType<NonNullable<typeof open>> | undefined;
   try { open = capture(hooks, call); } catch { /* A missing snapshot disables review, not checked execution. */ }
   let last: { command: string; result: Result; count: number } | undefined;
-  let replay: import("./replay.ts").Replay = { kind: "clean" };
+  const setup = call.input.shell === undefined && shell === "bash"
+    ? `Fixed default interpreter: ${getShellConfig(call.shellPath).shell}. Host prefix reapplied before every default-shell execution (including default undo): ${JSON.stringify(call.prefix ?? "")}`
+    : `Fixed interpreter: ${shell}. No host prefix on explicit selectors. Omitted undo selector uses the host default and its configured setup.`;
+  steps.push(call.argv ? `Interpreter argv: ${JSON.stringify(call.argv)}` : setup);
+  const replay = recovery(auth, current, steps);
   let diagnostic = "No command executed";
-  let warning: string | undefined;
   let reviewed = false;
   let evidence: Evidence | undefined;
   const attempted = new Set<string>();
 
-  async function run(candidate: Call) {
-    const command = candidate.input.command;
-    candidate.signal?.throwIfAborted();
-    const assess = options.bash?.operations || options.bash?.spawnHook ? undefined : before(candidate, lease);
-    if (!current()) throw new Error("Stale shell call");
+  async function run(candidate: Call, plan?: Plan) {
+    const { command } = candidate.input;
+    const active = candidate.signal && candidate.signal !== signal ? AbortSignal.any([signal, candidate.signal]) : signal;
     evidence = undefined;
+    const guard = await replay.prepare(candidate, active, plan);
+    if (!current() || active.aborted) return failure("Stale shell call");
+    if (guard.kind !== "ready") {
+      diagnostic = guard.diagnostic.slice(0, 2048);
+      trace.outcome = guard.kind === "invalid" ? "invalid syntax" : "execution stopped";
+      steps.push(`Check ${guard.kind}: ${diagnostic}`);
+      if (guard.kind === "invalid") evidence = { current: command, remaining: 3 - trace.corrections, diagnostic };
+      return failure(diagnostic);
+    }
     let result: Result;
     try {
-      result = await candidate.run(candidate.signal && candidate.signal !== signal
-        ? AbortSignal.any([signal, candidate.signal]) : signal);
+      result = await candidate.run(active);
     } catch (error) {
       // Nested dispatch converts throws to outcomes. Never reuse evidence from before this attempt.
       trace.outcome = "termination unconfirmed";
@@ -75,30 +88,34 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
       throw error;
     }
     last = { command, result, count: trace.corrections };
-    const data = result.structuredContent;
-    const exit = data && typeof data === "object" && "exit_code" in data ? data.exit_code : undefined;
+    const exit = exitCode(result);
     steps.push(`Executed (exit ${exit ?? "unknown"}): ${command}`);
     if (typeof exit !== "number" || exit === 0) {
       trace.outcome = exit === 0 ? "success" : "no exit status";
     } else {
       trace.outcome = "nonzero exit";
-      try { replay = assess?.(exit) ?? { kind: "unknown" }; } catch { replay = { kind: "unknown" }; }
-      const output = result.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("\n").slice(-4096);
-      evidence = { current: command, remaining: 3 - trace.corrections, exitCode: exit, output };
+      replay.outstanding.push(`Target ${shell} (exit ${exit}): ${command}`);
+      evidence = { current: command, remaining: 3 - trace.corrections, exitCode: exit, output: output(result) };
     }
     return result;
   }
 
   async function check(command: string) {
+    evidence = undefined;
+    if (call.input.check) return true;
+    const cwd = options.cwd || ctx.cwd;
     const parsed = options.check
-      ? await options.check({ shell, command, commandPrefix: call.prefix, shellPath: options.shellPath,
-          powershellPath: options.powershellPath, signal })
-      : await preflight(shell, command, { cwd: ctx.cwd || options.cwd, shellPath: call.shellPath, prefix: call.prefix, signal });
+      ? await options.check({ shell: shell === "powershell" ? "powershell" : "bash", command, commandPrefix: call.prefix,
+          shellPath: options.shellPath, powershellPath: options.powershellPath, signal })
+      : call.input.shell === undefined
+      ? await preflight(shell === "powershell" ? "powershell" : "bash", command, { cwd, shellPath: call.shellPath, prefix: call.prefix, signal })
+      : await checkedSyntax(call.input.shell, command, { cwd, signal });
     if (!current()) return false;
-    if (parsed.kind === "valid") {
-      steps.push(`Check passed: ${command}`);
+    if (parsed.kind === "none" || parsed.kind === "valid") {
+      steps.push(parsed.kind === "none" ? "No checker selected" : `Check passed: ${command}`);
       return true;
     }
+    if (!("diagnostic" in parsed)) return false;
     diagnostic = parsed.diagnostic.slice(0, 2048);
     steps.push(`Check ${parsed.kind}: ${diagnostic}`);
     trace.outcome = parsed.kind === "invalid" ? "invalid syntax" : "checker unavailable";
@@ -107,18 +124,23 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
   }
 
   try {
+    attempted.add(original);
     if (await check(original)) {
-      attempted.add(original);
       await run(call);
     }
     if (evidence && current()) {
       reviewed = true;
       const inquiry = await runMemoryPrivateInquiry({ wholeAttemptLimit: 1, signal, isCurrent: current,
         async runAttempt() {
-          if (!open) return { kind: "setup-error", error: "No parent snapshot or model" };
-          const review = open(signal, current);
           while (evidence && trace.corrections < 3 && current()) {
-            const decision = await review(evidence);
+            const prior = [setup, ...replay.outstanding].join("\n");
+            const verdict = await judge(call, { ...evidence, prior }, signal);
+            if (!current()) return { kind: "cancelled" };
+            steps.push(verdict === "fallback" ? "Jev unavailable: main model fallback" : `Jev: ${verdict}`);
+            if (verdict === "ACCEPT") { trace.outcome = "accepted"; break; }
+            if (!open) return { kind: "setup-error", error: "No parent snapshot or model" };
+            continuation ??= open(signal, current);
+            const decision = await continuation.review({ ...evidence, verdict, prior });
             if (!current()) return { kind: "cancelled" };
             if (!decision) return { kind: "invalid", error: "Invalid submission" };
             steps.push(`${decision.action}: ${decision.reason}`);
@@ -126,30 +148,30 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
             const { command, skipCheck } = decision;
             trace.corrections++;
             steps.push(`Proposal ${trace.corrections}${skipCheck ? " (skipCheck)" : ""}: ${command}`);
-            if (!skipCheck && !(await check(command))) continue;
-            if (!current() || attempted.has(command) || !correction(original, command)) {
+            steps.push(`Effects: ${decision.effects}${decision.undo ? `; proposed undo ${JSON.stringify(decision.undo)}` : ""}`);
+            if (decision.effects === "unknown") { trace.outcome = "replay refused"; break; }
+            if (!current() || attempted.has(command) || command.includes("\0")) {
               trace.outcome = "duplicate or unsafe correction";
               break;
             }
-            let ran = false;
+            attempted.add(command);
+            if (!skipCheck && !(await check(command))) continue;
+            const shellSyntax = call.input.shell === undefined || typeof call.input.shell === "string" &&
+              /^(bash|sh|dash|ash|zsh|ksh93|ksh|mksh|fish|powershell|pwsh|cmd)$/.test(call.input.shell);
+            if (shellSyntax && !correction(original, command)) {
+              trace.outcome = "unsafe correction";
+              break;
+            }
+            evidence = undefined;
             trace.outcome = "authorization refused";
-            const outcome = await auth.request(call, command, signal, async (nested) => {
+            const input = { ...call.input, command, ...(skipCheck ? { skipCheck: true } : {}) };
+            const outcome = await auth.request(call, "replacement", input, signal, async (nested) => {
               if (!current() || nested.signal?.aborted) return failure("Stale shell call");
-              steps.push(`Authorized; prior effects: ${replay.kind}`);
-              const status = restore(replay, current, steps);
-              if (status !== "ready" || !current()) {
-                trace.outcome = "replay refused";
-                if (status === "uncertain" && replay.kind === "directory") {
-                  warning = `Restoration unconfirmed: ${replay.path}`;
-                  steps.push(warning);
-                }
-                return failure(warning ?? trace.outcome);
-              }
-              attempted.add(command);
-              ran = true;
-              return run(nested);
+              steps.push(`Authorized replacement: ${command}`);
+              if (nested.argv) steps.push(`Interpreter argv: ${JSON.stringify(nested.argv)}`);
+              return run(nested, decision);
             });
-            if (!ran || !outcome) break;
+            if (!outcome) break;
             if (last && last.command === command) {
               last.result = outcome.isError ? { ...outcome.result, isError: true } : outcome.result;
             }
@@ -161,10 +183,17 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
       });
       if (inquiry.kind !== "decision") trace.outcome = `review ${inquiry.kind}`;
     }
-    if (!last) return failure(`Nothing ran. ${diagnostic}${reviewed ? ` (shell_history toolCallId=${id})` : ""}`);
+    const warning = replay.warning;
+    if (warning) steps.push(warning);
+    if (!last) return failure(`Target not executed. ${warning ?? diagnostic}${reviewed ? ` (shell_history toolCallId=${id})` : ""}`);
     const result = decorate(last.result, original, last.command, last.count, id);
     return warning ? { ...result, content: [{ type: "text", text: warning }, ...result.content] } : result;
   } finally {
+    // The provider keeps resources by child ID even after the parent branch becomes stale.
+    try { continuation?.release(); } catch {
+      steps.push("Private session resource cleanup failed");
+      console.warn("pi-the-right-shell: private session resource cleanup failed");
+    }
     if (reviewed && current()) saveTrace({ appendEntry: (_, data) => hooks.appendEntry(data) }, trace);
   }
 }

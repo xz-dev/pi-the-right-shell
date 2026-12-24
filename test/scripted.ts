@@ -1,18 +1,17 @@
 import type { TestContext } from "node:test";
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionToolContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { installShellRepair } from "../index.ts";
-import type { WorkspaceLease } from "../src/replay.ts";
+import { install } from "../index.ts";
 import { host } from "./host.ts";
 
 export const accept = { action: "ACCEPT", reason: "Genuine failure" };
-export const repair = (command: string, skipCheck = false) => ({ action: "REPAIR", command, skipCheck, reason: "Typo" });
+export const repair = (command: string, skipCheck = false) => ({ action: "REPAIR", command, skipCheck, reason: "Typo", effects: "none" });
 type Args = Parameters<typeof fauxToolCall>[1];
 export const submission = (args: Args) => fauxAssistantMessage(fauxToolCall("submit_shell_review", args), { stopReason: "toolUse" });
 type Request = Parameters<ExtensionToolContext["modelRegistry"]["streamSimple"]>;
 
 export async function scripted(t: TestContext, replies: (Args | AssistantMessage | Promise<AssistantMessage>)[],
-  extras: { lease?: WorkspaceLease; hooks?: ExtensionFactory; options?: Parameters<typeof host>[3]; settings?: Parameters<typeof host>[2] } = {}) {
+  extras: { hooks?: ExtensionFactory; options?: Parameters<typeof host>[3]; settings?: Parameters<typeof host>[2] } = {}) {
   const requests: Request[] = [];
   const events: string[] = [];
   const fixture = await host(t, (pi) => {
@@ -29,12 +28,12 @@ export async function scripted(t: TestContext, replies: (Args | AssistantMessage
         return stream;
       });
     });
-    installShellRepair(pi, { lease: extras.lease });
+    install(pi);
     pi.on("tool_call", (event) => { events.push(`${event.parentToolCallId}:${event.toolName}:${event.toolCallId}`); });
     return extras.hooks?.(pi);
   }, extras.settings, extras.options);
   // Nested dispatch requires an issuing assistant message, just like a real agent turn.
-  fixture.session.agent.state.messages.push(fauxAssistantMessage(fauxToolCall("bash", {}, { id: "outer" })));
+  fixture.session.agent.state.messages.push(fauxAssistantMessage(fauxToolCall("shell", {}, { id: "outer" })));
   return { ...fixture, requests, events,
     run: (command: string, id = "outer", signal?: AbortSignal) => fixture.tool().execute(id, { command }, signal),
     history: async (toolCallId?: string, maxTokens?: number, offset?: number) => {

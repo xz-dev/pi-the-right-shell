@@ -1,24 +1,54 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { createPowerShellToolDefinition } from "@earendil-works/pi-coding-agent";
-import { host, workspace } from "./host.ts";
+import { host, isolateHome, workspace } from "./host.ts";
 import { preflight } from "../src/preflight.ts";
 import { spawnSync } from "node:child_process";
 
-for (const flavor of ["official", "fork"]) {
-  test(`real ${flavor} loader: repair, preserve failures, resume paged history and unload`, (t) => {
+for (const flavor of ["official", "fork"]) for (const jev of [false, true]) {
+  if (!jev) test(`real ${flavor} loader releases the private provider timer before exit`, t => {
+    if (flavor === "fork" && !process.env.PI_FORK_BIN) return t.skip("Set PI_FORK_BIN to the downstream executable");
+    const cwd = workspace(t);
+    const args = flavor === "fork" ? [] : [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
+    args.push("--offline", "-ne", "-ns", "-np", "-nc", "--no-themes", "--no-session", "-e", resolve("index.ts"),
+      "-e", resolve("test/provider.ts"), "--provider", "right-shell-test", "--model", "script", "-p", "probe");
+    const child = spawnSync(flavor === "fork" ? process.env.PI_FORK_BIN! : process.execPath, args, {
+      cwd, timeout: 20000, encoding: "utf8", env: { HOME: cwd, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR,
+        PI_CODING_AGENT_DIR: join(cwd, "agent"), PI_OFFLINE: "1", SHELL_PROBE_PHASE: "cleanup" },
+    });
+    const ended = Date.now();
+    assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+    const records = child.stderr.split("\n").filter(s => s.startsWith("PROBE:")).map(s => JSON.parse(s.slice(6)));
+    const settled = records.find(r => r.settled);
+    assert.ok(settled, child.stderr);
+    t.diagnostic(`settled=${settled.settled} retained=${settled.retained} exit=${child.status} after ${ended - settled.settled}ms`);
+    assert.equal(records.filter(r => r.opened).length, 1);
+    assert.equal(settled.reviews, 2);
+    assert.equal(records.find(r => r.id === "probe-cleanup").result.structuredContent.output, "ok");
+    assert.equal(settled.retained, 0);
+    assert.ok(ended - settled.settled < 5000);
+  });
+  test(`real ${flavor} loader (Jev ${jev ? "enabled" : "absent"}): repair, preserve failures, resume paged history and unload`, (t) => {
+    if (jev && !process.env.PI_JEV_ENTRY) return t.skip("Set PI_JEV_ENTRY to pi-llm-as-jev/src/index.ts");
     const fork = flavor === "fork";
     if (fork && !process.env.PI_FORK_BIN) return t.skip("Set PI_FORK_BIN to the downstream executable");
     const cwd = workspace(t), dir = join(cwd, "sessions"), id = randomUUID();
+    if (jev) {
+      mkdirSync(join(cwd, "agent"));
+      writeFileSync(join(cwd, "agent/llm-as-jev.json"), JSON.stringify({ mode: "llm", model: "right-shell-test/script" }));
+    }
     function invoke(phase: string) {
       const command = fork ? process.env.PI_FORK_BIN! : process.execPath;
       const args = fork ? [] : [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
       args.push("--offline", "-ne", "-ns", "-np", "-nc", "--no-themes", "--session-dir", dir, "--session-id", id);
+      // A resumed transcript remembers `shell`, not `bash`; the unloaded extension cannot change that selection.
+      if (phase === "unload") args.push("--tools", "+bash");
+      if (jev && phase !== "unload") args.push("-e", resolve(process.env.PI_JEV_ENTRY!));
       if (phase !== "unload") args.push("-e", resolve("index.ts"));
       args.push("-e", resolve("test/provider.ts"), "--provider", "right-shell-test", "--model", "script", "-p", "probe");
       const result = spawnSync(command, args, { cwd, timeout: 25000, encoding: "utf8", env: {
@@ -28,6 +58,7 @@ for (const flavor of ["official", "fork"]) {
       assert.equal(result.status, 0, result.error?.message ?? result.stderr.slice(-1000));
       const records = result.stderr.split("\n").filter((line) => line.startsWith("PROBE:")).map((line) => JSON.parse(line.slice(6)));
       assert.equal(records[0]?.wrapped, phase !== "unload", result.stderr.slice(0, 600));
+      assert.equal(records[0].native, phase === "unload");
       assert.equal(records[0].history, phase !== "unload");
       assert.equal(records[0].owned, fork);
       t.diagnostic(`${phase}: ${records[0].version}`);
@@ -40,7 +71,11 @@ for (const flavor of ["official", "fork"]) {
     assert.equal(records[1].result.content.length, 1);
     assert.equal(records[2].result.structuredContent.exit_code, 127);
     assert.match(records[3].result.content[0].text, /replay refused/);
-    if (fork) assert.ok(records.some((r) => r.tracked && r.cancelled && /aborted/.test(JSON.stringify(r.message))));
+    assert.deepEqual(records.at(-1), { judgments: jev ? 4 : 0, reviews: jev ? 3 : 4 });
+    if (fork) for (const direct of [false, true]) {
+      const probe = records.find((r) => r.direct === direct);
+      assert.ok(probe?.tracked && probe.cancelled && /abort/i.test(JSON.stringify(probe.message)), JSON.stringify(probe));
+    }
     const pages = invoke("resume");
     assert.ok(pages.length > 1);
     let next = 1;
@@ -66,6 +101,7 @@ for (const flavor of ["official", "fork"]) {
 test("PowerShell parser and native result formatter with a real portable engine", async (t) => {
   const engine = process.env.PWSH;
   if (!engine) return t.skip("Set PWSH to an absolute PowerShell path");
+  isolateHome(t);
   const cwd = workspace(t);
   // Pi disables its local PowerShell transport on Linux. Supply the engine via its public operations API.
   const { tool } = await host(t, (pi) => {

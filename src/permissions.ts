@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Call, Result } from "./wrap.ts";
-import type { ShellInput as Input } from "./schema.ts";
+import type { Call, Input, Result } from "./native.ts";
 
 interface Pending {
   parent: Call;
@@ -12,18 +12,13 @@ interface Pending {
   execute(call: Call): Promise<Result>;
 }
 
-function matches(expected: Input, actual: Partial<Input>) {
-  return actual.command === expected.command && actual.timeout === expected.timeout &&
-    actual.skipCheck === undefined && Object.keys(actual).every((k) => k === "command" || k === "timeout");
-}
-
 export function permissions(pi?: ExtensionAPI) {
   const dispatch = new AsyncLocalStorage<Pending>();
   pi?.on("tool_call", (event, ctx) => {
     const op = dispatch.getStore();
-    if (!op || event.parentToolCallId !== op.parent.id || event.toolName !== op.parent.shell) return;
-    if (op.consumed || op.id || ctx.sessionManager.getSessionId() !== op.session || !matches(op.input, event.input)) {
-      return { block: true, reason: "Shell replacement authorization changed" };
+    if (!op || event.parentToolCallId !== op.parent.id || event.toolName !== "shell") return;
+    if (op.consumed || op.id || ctx.sessionManager.getSessionId() !== op.session || !isDeepStrictEqual(op.input, event.input)) {
+      return { block: true, reason: "Shell authorization changed" };
     }
     op.id = event.toolCallId;
   });
@@ -31,21 +26,22 @@ export function permissions(pi?: ExtensionAPI) {
     reenter(call: Call) {
       const op = dispatch.getStore();
       if (!op || (op.id && call.id !== op.id)) return;
-      if (!op.id || op.consumed || call.shell !== op.parent.shell || !matches(op.input, call.input) ||
-          call.ctx.sessionManager.getSessionId() !== op.session) {
-        throw new Error("Unconfirmed shell replacement authorization");
+      if (!op.id || op.consumed || !isDeepStrictEqual(op.input, call.input) ||
+          call.ctx.cwd !== op.parent.ctx.cwd || call.ctx.sessionManager.getSessionId() !== op.session) {
+        throw new Error("Unconfirmed shell authorization");
       }
       op.consumed = true;
       return dispatch.exit(() => op.execute(call));
     },
-    async request(parent: Call, command: string, signal: AbortSignal, execute: Pending["execute"]) {
+    async request(parent: Call, role: "replacement" | "checker" | "undo", input: Input, signal: AbortSignal,
+      execute: Pending["execute"]) {
       if (!pi) return; // A standalone wrapper cannot observe host permission events.
-      const input: Input = { command };
-      if (parent.input.timeout !== undefined) input.timeout = parent.input.timeout;
-      const op: Pending = { parent, input, session: parent.ctx.sessionManager.getSessionId(), consumed: false, execute };
+      signal.throwIfAborted();
+      // The callback fixes the operation; never accept a role or authorization token from the model.
+      const op: Pending = { parent, input: structuredClone(input), session: parent.ctx.sessionManager.getSessionId(), consumed: false, execute };
       try {
-        const outcome = await dispatch.run(op, () => parent.ctx.executeTool(parent.shell, { ...input },
-          { signal, onUpdate: parent.update }));
+        const outcome = await dispatch.run(op, () => parent.ctx.executeTool("shell", structuredClone(input),
+          { signal, onUpdate: role === "replacement" ? parent.update : undefined }));
         return op.consumed ? outcome : undefined;
       } finally {
         op.consumed = true;

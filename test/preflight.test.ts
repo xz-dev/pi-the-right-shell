@@ -4,7 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { join } from "node:path";
 import { preflight } from "../src/preflight.ts";
-import { workspace } from "./host.ts";
+import { isolateHome, workspace } from "./host.ts";
 
 function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -103,6 +103,7 @@ test("bash prefix failures are host setup errors while command syntax failures s
 test("PowerShell parser accepts Unicode and embedded quotes as data without executing them", async (t) => {
   if (!realPowerShell) return t.skip("PowerShell is unavailable; set PWSH to a supported engine");
   const cwd = workspace(t);
+  isolateHome(t);
   const sentinel = join(cwd, "powershell-sentinel");
   const command =
     "Write-Output 'héllo 世界 🚀 \"embedded\" and ''single'''; " +
@@ -115,6 +116,7 @@ test("PowerShell parser accepts Unicode and embedded quotes as data without exec
 test("PowerShell parser reports an incomplete pipeline and an unclosed string", async (t) => {
   if (!realPowerShell) return t.skip("PowerShell is unavailable; set PWSH to a supported engine");
   const cwd = workspace(t);
+  isolateHome(t);
   const incomplete = await preflight("powershell", "Get-ChildItem |", { cwd, shellPath: realPowerShell });
   assert.equal(incomplete.kind, "invalid");
   assert.match(incomplete.kind === "invalid" ? incomplete.diagnostic : "", /empty pipe|pipeline/i);

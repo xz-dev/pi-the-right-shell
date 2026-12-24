@@ -8,19 +8,25 @@ Let an agent inspect how a shell call was reviewed or repaired without placing t
 
 ### Requirement: Record decisions with the originating call
 
-The extension SHALL keep a session-local record per reviewed or repaired call, keyed by the original `toolCallId`. It SHALL record the shell, original command, checks, proposals, decisions, reasons, executions, exit statuses, replay, undo, verification, correction count and disposition. A proposal SHALL differ from a command that ran. Records SHALL NOT enter model context or store full output, credentials, private prompts or thinking.
+The extension SHALL keep one session-local record per reviewed or repaired call, keyed by the original `toolCallId`. It SHALL distinguish the effective interpreter and arguments, original source, ordered checks or absence of a checker, diagnostics, Jev choices or unavailability, main-model fallback decisions, proposed corrections, effect assessments, permission outcomes, undo attempts, actual target executions and exit statuses, correction count and final disposition. Each action SHALL be distinguishable from a proposal. A model assessment or zero undo exit SHALL NOT be described as independent proof of restoration.
+
+The record SHALL contain bounded facts and brief reasons, not full output, environment credentials, private prompts or thinking. It SHALL NOT automatically enter model context. Existing branch-local records SHALL remain readable without conversion or replay.
 
 #### Scenario: Accepted failure
-- **WHEN** the reviewer accepts a test failure without making changes
-- **THEN** the tool result stays native and the record shows one execution, the nonzero status, the reason for acceptance and zero corrections.
+- **WHEN** Jev accepts a test failure without changes
+- **THEN** the native result stays unchanged and the trace identifies the interpreter, execution, nonzero status, decision source, disposition and zero corrections.
 
 #### Scenario: Partial recovery and exhaustion
-- **WHEN** a repair is rejected by preflight, replay is refused or undo cannot be verified
-- **THEN** history identifies the stopping reason and does not label any rejected command as executed or an unverified rollback as successful.
+- **WHEN** a repair fails preflight, the budget expires, authorization fails or undo fails
+- **THEN** history identifies the stopping reason and does not label a rejected command as executed or an uncertain recovery as successful.
 
 #### Scenario: Concurrent calls
 - **WHEN** two commands with identical text need review at the same time
 - **THEN** each retains only its own steps under its own call ID, even if they finish out of order.
+
+#### Scenario: Main-model fallback and nested calls
+- **WHEN** Jev fails and the main model proposes a correction with undo
+- **THEN** one chronological trace under the original ID distinguishes the Jev failure, fallback, authorization, undo and replacement. Nested operations create no independent repair summaries.
 
 ### Requirement: Query the current branch on demand
 
@@ -36,7 +42,7 @@ The read-only `shell_history` tool SHALL return recent summaries, newest first, 
 
 ### Requirement: Bound and resume both kinds of output
 
-`shell_history` SHALL accept optional `maxTokens` (default 1024 estimated tokens) and one-based `offset` (default 1). The budget SHALL cover the page, including the continuation notice. Remaining content SHALL name the range, lines left, tokens left and the next offset. A finished page SHALL omit the notice. A long line SHALL split on Unicode code points. Following offsets SHALL neither drop nor repeat content.
+`shell_history` SHALL accept optional positive integer `maxTokens` (default `1024` estimated tokens) and `offset` (default `1`, one-based rendered line). The budget SHALL cover the entire model-facing page, including headings and the continuation notice. If content remains, the notice SHALL report the displayed range, remaining lines, estimated tokens remaining and the next `offset`. A complete page SHALL omit the notice. A single oversized line SHALL be readable in consecutive segments. For unchanged query data and the same budget, following the supplied offsets SHALL neither lose nor repeat content.
 
 #### Scenario: Default budget and explicit page size
 - **WHEN** either a list or detail query exceeds its default budget

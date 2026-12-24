@@ -13,11 +13,13 @@ test("package pins pi-extension-utils and does not depend on a subagent runtime"
     ...manifest.devDependencies,
     ...manifest.peerDependencies,
   };
-  assert.match(direct["pi-extension-utils"] ?? "", /0aae12b67e2fbace830a1ce17cb232b66367b080/);
+  assert.match(direct["pi-extension-utils"] ?? "", /e1191eb8d85255ecfed877720cc1436e7cb94f49/);
   for (const name of Object.keys(direct)) {
     assert.equal(name.includes("subagent"), false, name);
     assert.equal(name.includes("pi-subagents"), false, name);
   }
+  const { capThinkingLevel } = await import("pi-extension-utils/thinking-cap");
+  assert.equal(capThinkingLevel("xhigh"), "medium");
   const feedback = await import("pi-extension-utils/private-inquiry-feedback");
   assert.equal(typeof feedback.runMemoryPrivateInquiry, "function");
 });

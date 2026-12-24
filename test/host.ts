@@ -15,6 +15,15 @@ export function workspace(t: TestContext) {
   return dir;
 }
 
+export function isolateHome(t: TestContext) {
+  const previous = process.env.HOME;
+  process.env.HOME = workspace(t);
+  t.after(() => {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+  });
+}
+
 export async function host(t: TestContext, factory: ExtensionFactory, settings: Parameters<typeof SettingsManager.inMemory>[0] = {},
   options: CreateAgentSessionOptions = {}) {
   const cwd = options.cwd ?? workspace(t);
@@ -31,7 +40,7 @@ export async function host(t: TestContext, factory: ExtensionFactory, settings: 
   const errors: string[] = [];
   await session.bindExtensions({ onError: (e) => errors.push(e.error) });
   assert.deepEqual(errors, []);
-  function tool(name = "bash") {
+  function tool(name = "shell") {
     const found = session.agent.state.tools.find((item) => item.name === name);
     assert.ok(found, `missing ${name}`);
     return found;

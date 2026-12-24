@@ -148,6 +148,10 @@ function branchTraces(entries: SessionEntry[]): StoredTrace[] {
 		const record = entry.data as Record<string, unknown> | undefined;
 		if (isStoredTrace(record)) {
 			traces.push(record);
+		} else if (record?.version === 1 && typeof record.original === "string") {
+			// Unified-shell previews already used text steps before version 2.
+			const preview = { ...record, version: HISTORY_VERSION };
+			if (isStoredTrace(preview)) traces.push(preview);
 		} else if (record?.version === 1 && Array.isArray(record.steps)) {
 			// v1 stored structured steps. Project them for this read only; never rewrite the session.
 			const converted = { version: HISTORY_VERSION, toolCallId: record.toolCallId, shell: record.shell,

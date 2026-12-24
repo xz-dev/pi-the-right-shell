@@ -1,67 +1,87 @@
 # pi-the-right-shell
 
-Check [Pi](https://github.com/earendil-works/pi) agent commands before Bash or PowerShell runs them. If a command has a syntax error or exits nonzero, the current model can suggest a small correction. The extension checks the proposal, asks Pi to authorize it, and reports what actually ran.
+Run a script in its own interpreter from Pi. The agent submits source to `shell` instead of wrapping it in Bash quotes or a heredoc. Successful commands run once without model review. Interactive `!` commands are unchanged.
 
-| Agent command | Expected behavior |
-| --- | --- |
-| `printf 'hello` | The parser catches the missing quote before anything runs. The reviewer can propose `printf 'hello'`. |
-| `gti status` | If Bash could not find `gti` and the extension can rule out earlier effects, the reviewer can propose `git status`. |
-| `grep needle file` with no match | The nonzero exit is a valid answer. Keep the original result. |
-| `echo start >> log; gti status` | Keep the failure. Retrying the command could append a second line. |
+## Load and migrate
 
-## Install
+Install with `pi install git:github.com/xz-dev/pi-the-right-shell` and restart Pi. To remove it, use `pi remove git:github.com/xz-dev/pi-the-right-shell` and restart.
 
-Use the same command on **official Pi and the xz fork**. Leave process tracking enabled. No `PI_NO_PROCESS_OWNERSHIP` setting or global subagent extension is needed.
+From a checkout with Node.js `^22.22.2`, `^24.15.0` or `>=26` and npm:
 
 ```sh
-pi install git:github.com/xz-dev/pi-the-right-shell
-```
-
-Restart Pi. To try the extension from a checkout instead, without changing your installed packages:
-
-```sh
-git clone https://github.com/xz-dev/pi-the-right-shell.git
-cd pi-the-right-shell
 npm ci
-pi -ne -e ./index.ts
+pi -e "$PWD/index.ts"
 ```
 
-`-ne` turns off extension discovery for this run. The explicit `-e` still loads this extension. Ask Pi to run `printf 'hello'` with the Bash tool and then call `shell_history`. A successful first attempt needs no review and creates no history entry. Interactive `!` commands are unchanged.
+To isolate the extension, start `pi -ne -e "$PWD/index.ts"` instead. To enable [pi-llm-as-jev](https://github.com/xz-dev/pi-llm-as-jev), load its v2 extension in the same Pi session. No separate service process is needed. Without Jev the active main model makes the review decision.
 
-To remove the installed package, run the following command and restart Pi. For the checkout method, just restart without `-e`.
+**Breaking change:** migrate agent prompts, tool lists and permission hooks from `bash` and `powershell` to `shell`. Inspect the source, interpreter and arguments, custom checker and nested calls, not just the tool name. A policy that only handles the old names can miss new requests. The extension replaces enabled built-in execution entries on supported hosts. It does not turn on a disabled shell environment. Keep process ownership enabled on the xz fork. Official Pi and xz Pi 1.10.0-xz.520 or newer use the same extension.
 
-```sh
-pi remove git:github.com/xz-dev/pi-the-right-shell
+In a clean session ask Pi to list active tools, run `git status` with `shell`, and print `42` with `shell` set to `python3`. Expect `shell` and `shell_history`, not separate Bash and PowerShell entries. Start a **new session** without the extension to restore the native tools. When resuming a session that recorded `shell` after unloading, add `--tools +bash` to the resume command. Pi restores the saved tool selection, so restart alone need not reactivate Bash on that branch. Restore the old permission rules if rolling back. Loading a session does not replay or undo commands.
+
+## Tool arguments
+
+```json
+{"command":"git status","timeout":10}
 ```
 
-Unloading restores the native tools. It neither replays nor undoes commands from saved sessions.
+Omit `shell` for Pi's native backend, including its configured shell path, cwd and command prefix. `timeout` is in seconds. Explicit selectors do not inherit the shell prefix.
 
-## What gets checked
-
-The extension wraps active built-in shell tools only. Pi still controls the working directory, shell settings, permission hooks, streaming, timeout and cancellation. Bash uses `--noprofile --norc -n` with startup input disabled. An unterminated here-document counts as a syntax error even when Bash exits zero. PowerShell passes the script as data to `Parser.ParseInput`. If the checker cannot start, times out or does not support the selected shell, the command does not run.
-
-A failure can start one private, in-memory review using the current model, thinking level and branch context. The reviewer can accept the result or propose a correction. It cannot run commands. The parent allows **at most three proposals per call**, including proposals that fail parsing. Each replacement goes through Pi's permission hooks again. A denial or an argument change stops the retry before any undo.
-
-A repaired result shows the command that ran, or a unified diff for a long command. The native structured output, exit status and truncation details stay intact. An accepted failure gets no extra commentary.
-
-### Skip review for one call
-
-These examples show tool arguments, not shell commands:
-
-```text
-bash({ command: "git status", timeout: 10 })
-bash({ command: "grep needle file", skipCheck: true })
+```json
+{"shell":"python3","command":"from pathlib import Path\nprint(Path.cwd())"}
 ```
 
-`skipCheck: true` skips parsing and review for this submission only. It still goes through Pi's permissions. It cannot authorize replay of an earlier attempt. The next call is checked normally.
+A string is one executable name, not a command line. Known names use the adapters below. Other executables receive source on stdin. The extension never installs an interpreter or silently substitutes another version.
 
-### When a retry is safe
+```json
+{"shell":["uv","run","--with","requests","python","-"],"command":"import requests\nprint(requests.__version__)"}
+```
 
-A syntax error can be corrected before the first execution. Once a command has run, the default extension only retries a narrow case: a simple, literal command under system Bash on Linux, with evidence that the executable was missing and the shell returned 127. An exit code alone is not proof. Pipelines, redirections, configured prefixes, uncertain termination and unknown effects prevent replay. The normal CLI never removes a directory.
+An array is literal argv. The first element is the executable. The rest are arguments. The tool sends the exact source on stdin without adding flags or guessing a language. Even `["python3", "-"]` has no implicit checker. A wrapper such as `uv` can install dependencies itself.
 
-SDK integrations should use `installShellRepair(pi)` so the extension can observe authorization events. Only an embedding that controls **all writers** to an isolated workspace may supply `installShellRepair(pi, { lease: { cwd, exclusive } })`. `exclusive()` must confirm that control is still held. This permits restoration of a newly created, unchanged, empty directory after `mkdir name && <missing command>`. If removal or verification fails, the extension reports uncertain restoration and stops.
+```json
+{"shell":["lua5.4","-"],"check":["luac5.4","-p","-"],"command":"print(_VERSION)"}
+```
 
-## Inspect a review
+An explicit `check` replaces any built-in checker. It gets the same source on stdin. Exit zero admits the source; an ordinary nonzero exit rejects it for review. A failed launch, timeout or denial stops execution. **A custom checker is an executable command.** It can write files or run the script itself. Use a parser, not a second execution command.
+
+No checker means failures still get runtime review. `skipCheck: true` skips both checking and further review for this submission only. It does not bypass host permissions or authorize replay of prior effects.
+
+## Named interpreter matrix
+
+Names require a compatible executable on PATH. Built-in checks parse the entire source without running the submitted program.
+
+| Names | Check or input convention |
+| --- | --- |
+| `bash`, `sh`, `dash`, `ash`, `zsh`, `fish`, `ksh`, `ksh93`, `mksh` | Matching shell's no-execution mode |
+| `powershell`, `pwsh` | PowerShell parser |
+| `python`, `python3`, `pypy`, `pypy3` | Compile as a script |
+| `node`, `nodejs`, `ruby` | Native syntax mode |
+| `php` | Tagless snippet, e.g. `echo PHP_VERSION;`, linted with the same opening tag as execution |
+| `lua`, `lua5.1`, `lua5.2`, `lua5.3`, `lua5.4`, `luajit` | Compile in the selected engine |
+| `Rscript`, `julia`, `elixir` | Parse without evaluation |
+| `nu`, `bun`, `deno`, `perl`, `tclsh`, `sqlite3`, `cmd` | Execution only. Named SQLite uses an in-memory database. Perl `-c` is not a safe preflight because it runs `BEGIN` blocks. |
+| `awk`, `gawk`, `jq` | Execution only. The program is a literal argument. No separate data stream is supplied; jq starts with null input. |
+
+## What happens on failure
+
+A syntax rejection or ordinary nonzero exit can trigger one Jev choice: accept the result or request a rewrite. A valid acceptance returns the failure unchanged. If Jev is absent, incompatible, unavailable or fails to return a usable choice, the active main model makes the choice. Cancelling the parent call stops review rather than starting fallback.
+
+The active main model supplies any correction and assesses earlier effects in a private continuation of the original call. It can decline. It considers wrappers, prefixes, checker runs and previous executions. At most three proposals share one budget, even if parsing rejects them. An accepted test failure stays a failure. The plugin does not change tests or install packages to force success.
+
+**Replay relies on model judgment, not a filesystem proof or sandbox.** A wrong assessment can repeat a write or undo unrelated work. The parent asks Pi to authorize the actual replacement, any repeated external checker and any necessary undo before cleanup. If undo is required it runs once before repeating the checker or target. Uncertain effects, denied operations and failed undo stop replay. Exit zero from undo does not prove restoration.
+
+The agent receives one final result with the last real target output and status. A changed execution adds the executed command or an original-to-final diff. Helper output does not replace the target result. If nothing executed, the tool reports the diagnostic instead of inventing an exit code.
+
+### Private thinking and cleanup
+
+For both rewrites and fallback, the private main-model request normally uses at most `medium` thinking. An eligible `xhigh` session requests `medium`; `low` stays `low` and `off` stays off. If a level is unavailable, the extension chooses a supported lower level rather than rounding up. The main session and Jev's own inference settings do not change.
+
+The shared `pi-extension-utils/thinking-cap` policy preserves inherited effort for excluded model families and cache-sensitive APIs. Azure and Codex Responses inherit. OpenAI Responses and Anthropic Messages inherit unless the model explicitly supports mid-conversation effort changes. The shell uses the shared defaults, not Continue Watchdog's configuration.
+
+All corrections in one call reuse one private session. When review ends, including on error or cancellation, the extension releases provider resources for that session ID only. It does not close the parent or other calls. An initial success or immediate Jev acceptance opens no private main-model session.
+
+## History and privacy
 
 ```text
 shell_history({})
@@ -69,26 +89,26 @@ shell_history({ toolCallId: "call-id-from-list", maxTokens: 512 })
 shell_history({ toolCallId: "call-id-from-list", maxTokens: 512, offset: 9 })
 ```
 
-The list is newest first. Details show checks, proposals, executions, replay decisions and recovery steps in order. Both views default to 1,024 estimated tokens including the continuation hint. Follow the **offset printed on the page** with the same budget. Offsets count rendered lines from 1. A different branch, budget or set of entries can change the numbering.
+The list is newest first. Details are chronological under the original ID. Follow the one-based next offset with the same budget (default 1,024 estimated tokens). Old records remain readable on their session branch. Ordinary first-attempt success creates no repair record.
 
-**Privacy and cost:** In-memory review still sends the captured context, command and bounded failure evidence to the selected provider. Each decision costs a model request. History stays with the session and is visible on the current branch, including after resume. It stores commands and brief reasons, not the private conversation, model thinking or full output. Redaction is best effort. Avoid putting secrets in commands and treat session files as sensitive.
+Jev receives task and command evidence and bounded diagnostics. The active model uses its captured context for generation or fallback. Providers can differ. History stores interpreter, source, short reasons, decision source and operation outcomes, not private reasoning or complete output. Known environment secrets are redacted on a best-effort basis. Keep credentials out of source and argv and treat session files as sensitive.
 
-## Compatibility and development
-
-- Tested on Linux x86-64 with official Pi **1.10.0**, xz Pi **1.10.0-xz.520.1.ga499f530** with default process ownership, and Bash **5.3**. Earlier xz 1.10.0 builds keep the native shells for process cleanup. Upgrade the host rather than disabling tracking.
-- Pi's native `powershell` tool is Windows-only and must already be active. Linux tests use portable PowerShell **7.6.9** for parsing and execution through Pi's public operations interface. Windows native transport and Windows PowerShell 5.1 have not been verified.
-- Use Node.js `^22.22.2`, `^24.15.0` or `>=26` and npm.
+## Verification
 
 ```sh
-npm ci
-npm run build
-npm run lint
+npm run typecheck
 npm test
-# Include the fork executable and portable PowerShell in the integration run:
-PI_FORK_BIN=/absolute/path/to/pi PWSH=/absolute/path/to/pwsh npm run test:integration
+PI_FORK_BIN=/absolute/path/to/pi PWSH=/absolute/path/to/pwsh \
+  PI_JEV_ENTRY=/absolute/path/to/pi-llm-as-jev/src/index.ts npm run test:integration
 ```
 
-The CLI tests use an offline scripted provider in isolated sessions. They check the actual tool schema, repairs, failure preservation, paged history after resume and unloading. The fork test also checks tracking and cancellation of a live process. The optional integration cases skip when their executables are not supplied.
+Integration tests use isolated agent directories and an offline scripted provider. The fork, portable PowerShell and real Jev cases need the respective environment variables. Adapter fixtures cover unavailable selectors; fixture coverage is not a real runtime or Windows test.
+
+Verified on Linux x86-64 with official Pi 1.11.0 and xz Pi 1.10.0-xz.520.1.ga499f530, both with and without the Jev v2 plugin. PowerShell 7.4.22 and 7.6.9 ran from portable installations. Other real executables tested: Bash, sh, ash, Fish, Python, Node, Ruby, Lua (including 5.1 and 5.4), LuaJIT, Perl, awk/gawk, jq, Tcl, Bun, Deno and SQLite.
+
+Fixture-only in that environment: dash, Zsh, ksh/ksh93, mksh, PyPy/PyPy3, the `nodejs` alias, PHP, Lua 5.2/5.3, Rscript, Julia, Elixir, Nushell and cmd. The `powershell` alias was exercised with portable `pwsh`, not Windows PowerShell 5.1. Native Windows and macOS were not tested.
+
+In a live xz Pi run with `low` thinking, Jev requested a rewrite of `pritn(6 * 7)`. The one outer result returned `42`. The CLI reached `agent_settled` after 30.752 seconds and exited naturally 455 ms later with code zero. The thinking-level examples above were checked separately by capturing request options, not by timing this run.
 
 ## License
 

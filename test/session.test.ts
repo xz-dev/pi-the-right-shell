@@ -60,9 +60,9 @@ test("both ownership settings install repair and resume existing history", async
     await session.bindExtensions({});
     assert.deepEqual(extensionsResult.errors, []);
     const names = session.agent.state.tools.map((tool) => tool.name);
-    assert.ok(names.includes("bash"));
+    assert.ok(names.includes("shell"));
     assert.ok(names.includes("shell_history"));
-    const bash = session.agent.state.tools.find((tool) => tool.name === "bash");
+    const bash = session.agent.state.tools.find((tool) => tool.name === "shell");
     assert.match(JSON.stringify(bash?.parameters), /skipCheck/);
     const history = session.agent.state.tools.find((tool) => tool.name === "shell_history");
     const page = await history?.execute("lookup", { toolCallId: "resumed-call" });
@@ -94,7 +94,7 @@ test("both ownership settings install repair and resume existing history", async
         model: model as never,
       });
       await owned.session.bindExtensions({});
-      const ownedBash = owned.session.agent.state.tools.find((tool) => tool.name === "bash");
+      const ownedBash = owned.session.agent.state.tools.find((tool) => tool.name === "shell");
       assert.match(JSON.stringify(ownedBash?.parameters), /skipCheck/);
       assert.ok(owned.session.agent.state.tools.some((tool) => tool.name === "shell_history"));
     } finally {

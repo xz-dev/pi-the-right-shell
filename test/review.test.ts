@@ -10,7 +10,7 @@ import { submission as validate } from "../src/review.ts";
 
 test("skipCheck bypasses both stages once, with false and omitted remaining checked", async (t) => {
   const { tool, requests, cwd, session } = await scripted(t, [accept, accept]);
-  assert.match(JSON.stringify(session.getToolDefinition("bash")!.parameters), /skipCheck/);
+  assert.match(JSON.stringify(session.getToolDefinition("shell")!.parameters), /skipCheck/);
   const command = "echo ran >> sentinel\necho '";
   const first = await tool().execute("escape", { command, skipCheck: true });
   assert.partialDeepStrictEqual(first.structuredContent, { exit_code: 2 });
@@ -31,7 +31,7 @@ test("review is lazy and shares a single budget across parser and native failure
   assert.equal(requests.length, 0);
   const result = await run('prnitf "bad');
   assert.equal(requests.length, 3);
-  assert.deepEqual(events, ["outer:bash:outer/1", "outer:bash:outer/2"]);
+  assert.deepEqual(events, ["outer:shell:outer/1", "outer:shell:outer/2"]);
   assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 0, output: "bad" });
   assert.match(JSON.stringify(result.content), /3 corrections/);
   const ids = new Set(requests.map((r) => r[2]?.sessionId));
@@ -55,7 +55,7 @@ test("review is lazy and shares a single budget across parser and native failure
 });
 
 test("exhausted syntax never runs a prefix or invents an exit code", async (t) => {
-  const { run, cwd, history, requests } = await scripted(t, Array(3).fill(repair("echo '")));
+  const { run, cwd, history, requests } = await scripted(t, ["echo 'a", "echo 'b", "echo 'c"].map((cmd) => repair(cmd)));
   const result = await run("touch marker\necho '");
   assert.equal(requests.length, 3);
   assert.equal(result.structuredContent, undefined);
@@ -78,6 +78,18 @@ test("a quote repair must not turn literal words into commands or operators", as
   assert.equal(events.length, 1);
 });
 
+test("duplicate rejected proposals and repeated executions cannot use skipCheck to retry", async t => {
+  const { run, events, requests, history } = await scripted(t, [repair("echo 'again"), repair("echo 'again", true), repair("false", true)]);
+  const rejected = await run("echo 'bad", "syntax");
+  assert.equal(rejected.structuredContent, undefined);
+  assert.match(await history("syntax"), /duplicate or unsafe correction/);
+  const failed = await run("false", "runtime");
+  assert.partialDeepStrictEqual(failed.structuredContent, { exit_code: 1 });
+  assert.match(await history("runtime"), /duplicate or unsafe correction/);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(events, []);
+});
+
 test("invalid or mixed decisions cannot cause an effect", () => {
   const call = fauxToolCall("submit_shell_review", accept);
   for (const response of [fauxAssistantMessage("ok"), fauxAssistantMessage([call, call]),
@@ -93,8 +105,8 @@ test("active ancestry includes the completed sibling, not future messages or inh
   const cwd = workspace(t);
   const parent = SessionManager.inMemory(cwd);
   parent.appendMessage({ role: "user", content: [{ type: "image", data: "BLOCKED", mimeType: "image/png" }], timestamp: 1 });
-  parent.appendMessage(fauxAssistantMessage([fauxToolCall("bash", {}, { id: "sibling" }), fauxToolCall("bash", {}, { id: "outer" })]));
-  parent.appendMessage({ role: "toolResult", toolCallId: "sibling", toolName: "bash", isError: false,
+  parent.appendMessage(fauxAssistantMessage([fauxToolCall("shell", {}, { id: "sibling" }), fauxToolCall("shell", {}, { id: "outer" })]));
+  parent.appendMessage({ role: "toolResult", toolCallId: "sibling", toolName: "shell", isError: false,
     timestamp: 2, content: [{ type: "text", text: "completed sibling" }] });
   const { run, requests, session } = await scripted(t, [accept], { options: { cwd, sessionManager: parent }, settings: { images: { blockImages: true } } });
   const result = run("false");
