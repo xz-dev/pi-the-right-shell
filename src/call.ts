@@ -7,37 +7,18 @@ import type { permissions } from "./permissions.ts";
 import { preflight } from "./preflight.ts";
 import { checkedSyntax } from "./interpreters.ts";
 import { exitCode, output, recovery, type Plan } from "./replay.ts";
-import { capture, judge, type Evidence } from "./review.ts";
+import { capture, type Evidence } from "./review.ts";
 
 function failure(text: string): Result {
   return { content: [{ type: "text", text }], details: undefined, isError: true };
 }
 
-// Review is advice, not permission to add a command, redirect output or change a target.
-function correction(original: string, next: string) {
-  // A quote edit can expose a previously literal operator. Only change quoting in a
-  // plain suffix; never accept command substitution or an altered escape sequence.
-  if (/[`$()\\]/.test(original + next)) return false;
-  if (/["']/.test(original + next)) {
-    let first = 0;
-    while (first < original.length && original[first] === next[first]) first++;
-    if (/[^\w .:'"-]/.test(original.slice(first) + next.slice(first))) return false;
-  }
-  const words = (s: string) => s.replace(/["']/g, "").trim().split(/\s+/);
-  const a = words(original), b = words(next);
-  if (a.length !== b.length || next.includes("\0") || /(?:\|\||&&|[;\n])\s*(?:true|exit\s+0|:)(?:\s|$)/i.test(next)) return false;
-  if (original.replace(/[^\n\r;&|<>$()#]/g, "") !== next.replace(/[^\n\r;&|<>$()#]/g, "")) return false;
-  return a.every((word, i) => {
-    const other = b[i];
-    if (word === other) return true;
-    if (i && !["&&", "||", ";", "|"].includes(a[i - 1]) && !(word.startsWith("-") && other.startsWith("-"))) return false;
-    if (!/^-*[\w-]+$/.test(word) || !/^-*[\w-]+$/.test(other)) return false;
-    let j = 0;
-    while (j < word.length && word[j] === other[j]) j++;
-    return word.slice(j + 1) === other.slice(j + 1) || word.slice(j) === other.slice(j + 1) ||
-      word.slice(j + 1) === other.slice(j) || (word[j] === other[j + 1] && word[j + 1] === other[j] &&
-        word.slice(j + 2) === other.slice(j + 2));
-  });
+function unsafeShellRewrite(original: string, next: string) {
+  if (/(?:^|\|\||&&|[;\n])\s*(?:true|exit\s+0|:)(?:\s|$)/i.test(next)) return true;
+  // Ignore quoted arguments without operators, but reject edits that expose a literal operator.
+  const syntax = (s: string) => (s.match(/\$\((?!\()|[`'"\\;&|<>\r\n#]/g) ?? [])
+    .join("").replace(/''|""/g, "").replace(/['"\\]+$/, "");
+  return syntax(original) !== syntax(next);
 }
 
 export async function checked(options: WrappedShellOptions, call: Call, auth: ReturnType<typeof permissions>, signal: AbortSignal): Promise<Result> {
@@ -133,17 +114,13 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
       const inquiry = await runMemoryPrivateInquiry({ wholeAttemptLimit: 1, signal, isCurrent: current,
         async runAttempt() {
           while (evidence && trace.corrections < 3 && current()) {
-            const prior = [setup, ...replay.outstanding].join("\n");
-            const verdict = await judge(call, { ...evidence, prior }, signal);
-            if (!current()) return { kind: "cancelled" };
-            steps.push(verdict === "fallback" ? "Jev unavailable: main model fallback" : `Jev: ${verdict}`);
-            if (verdict === "ACCEPT") { trace.outcome = "accepted"; break; }
             if (!open) return { kind: "setup-error", error: "No parent snapshot or model" };
             continuation ??= open(signal, current);
-            const decision = await continuation.review({ ...evidence, verdict, prior });
+            const prior = [setup, ...replay.outstanding].join("\n").slice(0, 2048);
+            const decision = await continuation.review({ ...evidence, prior });
             if (!current()) return { kind: "cancelled" };
             if (!decision) return { kind: "invalid", error: "Invalid submission" };
-            steps.push(`${decision.action}: ${decision.reason}`);
+            steps.push(`Agent ${decision.action}: ${decision.reason}`);
             if (decision.action === "ACCEPT") { trace.outcome = "accepted"; break; }
             const { command, skipCheck } = decision;
             trace.corrections++;
@@ -158,7 +135,7 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
             if (!skipCheck && !(await check(command))) continue;
             const shellSyntax = call.input.shell === undefined || typeof call.input.shell === "string" &&
               /^(bash|sh|dash|ash|zsh|ksh93|ksh|mksh|fish|powershell|pwsh|cmd)$/.test(call.input.shell);
-            if (shellSyntax && !correction(original, command)) {
+            if (shellSyntax && unsafeShellRewrite(original, command)) {
               trace.outcome = "unsafe correction";
               break;
             }

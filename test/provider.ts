@@ -18,7 +18,7 @@ export default function probe(pi: ExtensionAPI) {
   }
   let offset: number | undefined = 1;
   const commands = ["prnitf 'ok", "false", "echo one >> log ; prnitf no"];
-  let turn = 0, reviews = 0, judgments = 0;
+  let turn = 0, reviews = 0;
   let owned = false;
   pi.on("session_start", () => {
     const tools = pi.getAllTools();
@@ -61,15 +61,12 @@ export default function probe(pi: ExtensionAPI) {
       const stream = createAssistantMessageEventStream();
       const tools = getCurrentTools(context.messages);
       let call;
-      if (tools.some((tool) => tool.name === "answer")) {
-        const choice = judgments++ === 2 ? "ACCEPT" : "REWRITE";
-        call = fauxToolCall("answer", { choice });
-      } else if (tools.some((tool) => tool.name === "submit_shell_review")) {
+      if (tools.some((tool) => tool.name === "submit_shell_review")) {
         if (phase === "cleanup" && options?.sessionId && !timers.has(options.sessionId)) {
           timers.set(options.sessionId, setTimeout(() => {}, 8000));
           emit({ opened: options.sessionId });
         }
-        const command = ["prnitf ok", "printf ok", ...(judgments ? [] : [undefined]), "echo one >> log ; printf no"][reviews++];
+        const command = ["prnitf ok", "printf ok", undefined, "echo one >> log ; printf no"][reviews++];
         call = fauxToolCall("submit_shell_review", command ? { action: "REPAIR", reason: "Typo", command,
           effects: command.startsWith("echo") ? "unknown" : "none" } : { action: "ACCEPT", reason: "Expected failure" });
       } else if (phase === "cleanup" && turn++ === 0) {
@@ -81,7 +78,7 @@ export default function probe(pi: ExtensionAPI) {
         if (i < commands.length) call = fauxToolCall("shell", { command: commands[i] }, { id: `probe-${i}` });
         else if (i === 3) call = fauxToolCall("shell_history", {}, { id: "history" });
         else if (i === 4 && owned) call = fauxToolCall("probe_ownership", {}, { id: "ownership" });
-        else emit({ judgments, reviews });
+        else emit({ reviews });
       }
       const reason = call ? "toolUse" : "stop";
       const message = { ...fauxAssistantMessage(call ?? "done", { stopReason: reason }), api: model.api, model: model.id, provider: model.provider };

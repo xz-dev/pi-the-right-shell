@@ -4,84 +4,60 @@ import { join } from "node:path";
 import test from "node:test";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { accept, repair, scripted } from "./scripted.ts";
-import type { JudgeRequest } from "../src/jev.ts";
 
-const key = Symbol.for("pi-llm-as-jev:service");
-const services = globalThis as Record<symbol, unknown>;
-function verdict(t: test.TestContext, choice: string) {
-  const requests: JudgeRequest[] = [];
-  services[key] = { version: 2, async judge(request: JudgeRequest, options: object) {
-    assert.deepEqual(Object.keys(options), ["signal"]);
-    requests.push(request);
-    return { backend: "llm", model: "offline/test", stopReason: "stop", dropped: [],
-      answers: { verdict: { type: "choice", choice, confidence: 1, probabilities: { [choice]: 1 } } } };
-  } };
-  t.after(() => { delete services[key]; });
-  return requests;
-}
-
-test("runtime review without a checker: Jev accepts without main-model generation", async (t) => {
-  const judgments = verdict(t, "ACCEPT");
-  const { tool, requests, history } = await scripted(t, []);
+test("the main agent decides unchecked runtime failures without reviewing success or bypass", async (t) => {
+  const { tool, requests, history } = await scripted(t, [accept]);
   for (const [id, command, skipCheck] of [["ok", "true", false], ["bypass", "false", true], ["failed", "false", false]] as const) {
     const result = await tool().execute(id, { command, shell: ["bash"], skipCheck });
     assert.partialDeepStrictEqual(result.structuredContent, { exit_code: command === "true" ? 0 : 1 });
   }
-  assert.equal(requests.length, 0);
-  assert.equal(judgments.length, 1);
-  assert.match(await history("failed"), /No checker selected[\s\S]*Jev: ACCEPT/);
+  assert.equal(requests.length, 1);
+  assert.match(await history("failed"), /No checker selected[\s\S]*ACCEPT: Genuine failure/);
 });
 
-test("both reviewers see the effective default prefix but explicit argv does not inherit it", async (t) => {
-  const judgments = verdict(t, "REWRITE");
+test("the agent sees the effective default prefix but explicit argv does not inherit it", async (t) => {
   const { run, tool, requests, cwd } = await scripted(t, [{ ...repair("printf ok"), effects: "unknown" }, accept],
     { settings: { shellPath: "/bin/bash", shellCommandPrefix: "printf x >> log" } });
   assert.partialDeepStrictEqual((await run("prnitf ok")).structuredContent, { exit_code: 127 });
   await tool().execute("explicit", { shell: ["bash"], command: "false" });
-  for (const item of [judgments[0].state, requests[0][1].messages.at(-1)]) {
-    assert.match(JSON.stringify(item), /printf x >> log/);
-    assert.match(JSON.stringify(item), /\/bin\/bash/);
-  }
-  for (const item of [judgments[1].state, requests[1][1].messages.at(-1)]) assert.doesNotMatch(JSON.stringify(item), /printf x >> log/);
+  const first = JSON.stringify(requests[0][1].messages.at(-1));
+  assert.match(first, /printf x >> log/);
+  assert.match(first, /\/bin\/bash/);
+  assert.doesNotMatch(JSON.stringify(requests[1][1].messages.at(-1)), /printf x >> log/);
   assert.equal(readFileSync(join(cwd, "log"), "utf8"), "x");
 });
 
-test("Jev requests Python rewrite, main model supplies the actual correction", async (t) => {
-  const judgments = verdict(t, "REWRITE");
+test("the active agent repairs Python from the exit code and diagnostic", async (t) => {
   const { tool, requests, history } = await scripted(t, [repair("print(42)")]);
   const result = await tool().execute("outer", { shell: "python3", command: "pritn(42)" });
   assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 0, output: "42\n" });
-  assert.equal(judgments.length, 1);
   assert.equal(requests.length, 1);
+  const evidence = requests[0][1].messages.at(-1)!.content;
+  assert.match(String(evidence), /"exitCode":1/);
+  assert.match(String(evidence), /NameError/);
   const trace = await history("outer");
   assert.match(trace, /Interpreter argv: \["python3","-"\]/);
-  assert.match(trace, /Executed \(exit 1\): pritn\(42\)[\s\S]+Jev: REWRITE[\s\S]+Proposal 1: print\(42\)[\s\S]+Effects: none[\s\S]+Executed \(exit 0\): print\(42\)/);
+  assert.match(trace, /Executed \(exit 1\): pritn\(42\)[\s\S]+Proposal 1: print\(42\)[\s\S]+Effects: none[\s\S]+Executed \(exit 0\): print\(42\)/);
 });
 
 for (const [parent, expected, compatible, medium] of [
   ["xhigh", "medium", true, true], ["high", "low", true, false],
   ["low", "low", true, true], ["off", undefined, true, true], ["xhigh", "xhigh", false, true],
 ] as const) {
-  test(`private effort ${parent} -> ${expected ?? "off"} with or without Jev`, async t => {
+  test(`private effort ${parent} -> ${expected ?? "off"} across corrections`, async t => {
     const model = { ...getModel("anthropic", "claude-haiku-4-5")!, id: "test-effort", reasoning: true,
       thinkingLevelMap: { xhigh: "xhigh", ...(medium ? {} : { medium: null }) },
       compat: { supportsMidConvoEffort: compatible } };
-    const { session, requests, events, run } = await scripted(t, [repair("prnitf ok"), repair("printf ok"),
-      { ...repair("mkdir out && printf ok"), effects: "reversible", undo: { command: "rmdir out" } }],
+    const { session, requests, run } = await scripted(t, [repair("prnitf ok"), repair("printf ok")],
       { options: { model, thinkingLevel: parent } });
     assert.equal(session.thinkingLevel, parent);
-    const judgments = verdict(t, "REWRITE");
     assert.partialDeepStrictEqual((await run("prnitf 'ok")).structuredContent, { output: "ok", exit_code: 0 });
-    assert.equal(judgments.length, 2);
-    delete services[key];
-    assert.partialDeepStrictEqual((await run("mkdir out && prnitf ok", "fallback")).structuredContent, { exit_code: 0 });
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 2);
     for (const [selected, , options] of requests) {
       assert.equal(selected.id, model.id);
       assert.equal(options?.reasoning, expected);
     }
     assert.equal(session.thinkingLevel, parent);
-    assert.deepEqual(events, ["outer:shell:outer/1", "outer:shell:outer/2", "fallback:shell:fallback/1", "fallback/1:shell:fallback/1/1"]);
   });
 }
 

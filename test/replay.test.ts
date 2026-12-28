@@ -23,6 +23,51 @@ test("authorized recovery without a lease runs once and stays under the original
   assert.equal((await history()).match(/toolCallId=/g)?.length, 1);
 });
 
+const nested = "mkdir out && mkdir out/child && prnitf ok";
+const ordered = { ...repair(nested.replace("prnitf", "printf")), effects: "reversible",
+  undo: [{ shell: "python3", command: "import os; os.rmdir('out/child')" }, { shell: "bash", command: "rmdir out" }] };
+
+test("the agent can undo two effects in order and retry once", async t => {
+  const { run, history, cwd, requests, events } = await scripted(t, [ordered]);
+  const result = await run(nested);
+  assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 0, output: "ok" });
+  assert.ok(existsSync(join(cwd, "out/child")));
+  assert.equal(requests.length, 1);
+  assert.equal(events.length, 3);
+  const trace = await history("outer");
+  assert.match(trace, /corrections: 1/);
+  assert.match(trace, /Authorized undo.*python3[\s\S]*Undo exit 0[\s\S]*Authorized undo.*rmdir out[\s\S]*Undo exit 0[\s\S]*Executed \(exit 0\)/);
+});
+
+for (const denied of [false, true]) {
+  test(`a ${denied ? "denied" : "failed"} second undo stops remaining steps and preserves the target error`, async t => {
+    const undo = [{ command: "rmdir out/child" }, { command: "rmdir missing" }, { command: "rmdir out" }];
+    const { run, history, cwd, requests, events } = await scripted(t, [{ ...ordered, undo }], { hooks(pi) {
+      pi.on("tool_call", event => {
+        if (denied && event.toolName === "shell" && event.input.command === "rmdir missing") {
+          return { block: true, reason: "denied" };
+        }
+      });
+    } });
+    const result = await run(nested);
+    assert.equal(result.isError, true);
+    assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 127 });
+    assert.match(JSON.stringify(result.content), /Restoration unconfirmed/);
+    assert.ok(existsSync(join(cwd, "out")) && !existsSync(join(cwd, "out/child")));
+    assert.equal(requests.length, 1);
+    assert.equal(events.length, 3);
+    assert.equal((await history("outer")).match(/Executed \(/g)?.length, 1);
+  });
+}
+
+test("an invalid later undo invalidates the whole plan before any command runs", async t => {
+  const undo = [{ command: "rmdir out/child" }, { command: "rmdir out\0" }];
+  const { run, cwd, events } = await scripted(t, [{ ...ordered, undo }]);
+  assert.partialDeepStrictEqual((await run(nested)).structuredContent, { exit_code: 127 });
+  assert.deepEqual(events, []);
+  assert.ok(existsSync(join(cwd, "out/child")));
+});
+
 for (const change of ["deny", "mutate", "skip", "selector", "deny undo", "cancel before", "cancel after", "nonempty"]) {
   test(`recovery stops on ${change}`, async (t) => {
     const abort = new AbortController();

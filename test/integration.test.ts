@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
@@ -10,8 +10,8 @@ import { host, isolateHome, workspace } from "./host.ts";
 import { preflight } from "../src/preflight.ts";
 import { spawnSync } from "node:child_process";
 
-for (const flavor of ["official", "fork"]) for (const jev of [false, true]) {
-  if (!jev) test(`real ${flavor} loader releases the private provider timer before exit`, t => {
+for (const flavor of ["official", "fork"]) {
+  test(`real ${flavor} loader releases the private provider timer before exit`, t => {
     if (flavor === "fork" && !process.env.PI_FORK_BIN) return t.skip("Set PI_FORK_BIN to the downstream executable");
     const cwd = workspace(t);
     const args = flavor === "fork" ? [] : [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
@@ -33,22 +33,16 @@ for (const flavor of ["official", "fork"]) for (const jev of [false, true]) {
     assert.equal(settled.retained, 0);
     assert.ok(ended - settled.settled < 5000);
   });
-  test(`real ${flavor} loader (Jev ${jev ? "enabled" : "absent"}): repair, preserve failures, resume paged history and unload`, (t) => {
-    if (jev && !process.env.PI_JEV_ENTRY) return t.skip("Set PI_JEV_ENTRY to pi-llm-as-jev/src/index.ts");
+  test(`real ${flavor} loader: repair, preserve failures, resume paged history and unload`, (t) => {
     const fork = flavor === "fork";
     if (fork && !process.env.PI_FORK_BIN) return t.skip("Set PI_FORK_BIN to the downstream executable");
     const cwd = workspace(t), dir = join(cwd, "sessions"), id = randomUUID();
-    if (jev) {
-      mkdirSync(join(cwd, "agent"));
-      writeFileSync(join(cwd, "agent/llm-as-jev.json"), JSON.stringify({ mode: "llm", model: "right-shell-test/script" }));
-    }
     function invoke(phase: string) {
       const command = fork ? process.env.PI_FORK_BIN! : process.execPath;
       const args = fork ? [] : [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
       args.push("--offline", "-ne", "-ns", "-np", "-nc", "--no-themes", "--session-dir", dir, "--session-id", id);
       // A resumed transcript remembers `shell`, not `bash`; the unloaded extension cannot change that selection.
       if (phase === "unload") args.push("--tools", "+bash");
-      if (jev && phase !== "unload") args.push("-e", resolve(process.env.PI_JEV_ENTRY!));
       if (phase !== "unload") args.push("-e", resolve("index.ts"));
       args.push("-e", resolve("test/provider.ts"), "--provider", "right-shell-test", "--model", "script", "-p", "probe");
       const result = spawnSync(command, args, { cwd, timeout: 25000, encoding: "utf8", env: {
@@ -71,7 +65,7 @@ for (const flavor of ["official", "fork"]) for (const jev of [false, true]) {
     assert.equal(records[1].result.content.length, 1);
     assert.equal(records[2].result.structuredContent.exit_code, 127);
     assert.match(records[3].result.content[0].text, /replay refused/);
-    assert.deepEqual(records.at(-1), { judgments: jev ? 4 : 0, reviews: jev ? 3 : 4 });
+    assert.deepEqual(records.at(-1), { reviews: 4 });
     if (fork) for (const direct of [false, true]) {
       const probe = records.find((r) => r.direct === direct);
       assert.ok(probe?.tracked && probe.cancelled && /abort/i.test(JSON.stringify(probe.message)), JSON.stringify(probe));

@@ -54,6 +54,17 @@ test("review is lazy and shares a single budget across parser and native failure
   assert.match(await history("outer"), /Executed \(exit 127\)[\s\S]+Executed \(exit 0\)/);
 });
 
+test("three failed runtime corrections return the last target result without a fourth review", async t => {
+  const { run, requests, history } = await scripted(t, [1, 2, 3].map(n => repair(`printf attempt-${n}; exit ${n}`)));
+  const result = await run("printf original; exit 7");
+  assert.equal(requests.length, 3);
+  assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 3, output: "attempt-3" });
+  assert.equal(result.isError, true);
+  const trace = await history("outer");
+  assert.match(trace, /outcome: exhausted/);
+  assert.equal(trace.match(/Executed \(exit/g)?.length, 4);
+});
+
 test("exhausted syntax never runs a prefix or invents an exit code", async (t) => {
   const { run, cwd, history, requests } = await scripted(t, ["echo 'a", "echo 'b", "echo 'c"].map((cmd) => repair(cmd)));
   const result = await run("touch marker\necho '");
@@ -63,6 +74,13 @@ test("exhausted syntax never runs a prefix or invents an exit code", async (t) =
   assert.match(JSON.stringify(result.content), /shell_history/);
   assert.ok(!existsSync(join(cwd, "marker")));
   assert.match(await history("outer"), /exhausted/);
+});
+
+test("runtime repairs can change arguments before an existing shell operator", async (t) => {
+  const { run, requests } = await scripted(t, [repair('printf "%s" "$((6*7))" && printf done')]);
+  const result = await run('prnitf "$((6*7))" && printf done');
+  assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 0, output: "42done" });
+  assert.equal(requests.length, 1);
 });
 
 test("a quote repair must not turn literal words into commands or operators", async (t) => {
@@ -99,6 +117,15 @@ test("invalid or mixed decisions cannot cause an effect", () => {
     assert.equal(validate(response), undefined);
   }
   assert.deepEqual(validate(submission(accept)), accept);
+  assert.equal(validate(submission({ ...accept, effects: "none" })), undefined);
+  assert.equal(validate(submission({ action: "REPAIR", reason: "Typo", command: "print(42)" })), undefined);
+  const reversible = { ...repair("print(42)"), effects: "reversible" };
+  assert.equal(validate(submission(reversible)), undefined);
+  assert.equal(validate(submission({ ...reversible, undo: { command: "  " } })), undefined);
+  assert.equal(validate(submission({ ...reversible, undo: [] })), undefined);
+  assert.equal(validate(submission({ ...repair("print(42)"), undo: [{ command: "false" }] })), undefined);
+  const plan = { ...reversible, undo: { shell: ["python3", "-"], command: "pass" } };
+  assert.deepEqual(validate(submission(plan)), plan);
 });
 
 test("active ancestry includes the completed sibling, not future messages or inherited images", async (t) => {

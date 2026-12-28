@@ -23,19 +23,11 @@ test("one release per continuation after repair, decline and exhaustion", async 
   assert.ok(released.every(id => id && id !== session.sessionManager.getSessionId()));
 });
 
-test("no child to release on success, bypass or Jev acceptance", async t => {
+test("no child to release on success or bypass", async t => {
   const { run, tool, requests } = await scripted(t, []);
   const released = observe(t);
-  const key = Symbol.for("pi-llm-as-jev:service");
-  const services = globalThis as Record<symbol, unknown>;
-  services[key] = { version: 2, async judge() {
-    return { backend: "llm", model: "test", stopReason: "stop", dropped: [],
-      answers: { verdict: { type: "choice", choice: "ACCEPT", confidence: 1, probabilities: { ACCEPT: 1 } } } };
-  } };
-  t.after(() => { delete services[key]; });
   await run("true", "ok");
   await tool().execute("bypass", { command: "false", skipCheck: true });
-  await run("false", "accept");
   assert.equal(requests.length, 0);
   assert.deepEqual(released, []);
 });
