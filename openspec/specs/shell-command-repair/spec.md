@@ -8,13 +8,21 @@ Correct mistakes in agent-issued shell commands and interpreter source without h
 
 ### Requirement: Preserve the shell tool contract and provide an explicit escape
 
-On supported hosts with an enabled built-in execution tool, the extension SHALL expose `shell` as the only agent-facing shell execution entry instead of `bash` and `powershell`. It SHALL keep `shell_history`, leave interactive `!` and unrelated tools alone, and respect host restrictions. It SHALL preserve `command`, optional `timeout`, cwd, selected interpreter settings, streaming, native result semantics and cancellation. The optional boolean `skipCheck` SHALL default to `false`. Explicit `true` SHALL bypass parsing and subsequent review for that submission only, never permissions, correction limits or prior-effect handling.
+On supported hosts with an enabled built-in shell, the extension SHALL expose `shell` alongside the enabled native tools when host policy permits. While `shell` is active, it SHALL prepend a recommendation to use `shell` for other interpreters to each declared built-in shell description. It SHALL preserve the original description, prompt metadata, parameters and native execution. It SHALL use Pi's `builtin` source classification and SHALL NOT enable disabled native tools or modify extension or SDK `customTools` overrides. It SHALL keep `shell_history`, leave interactive `!` and unrelated tools alone, and respect host restrictions.
+
+`shell` SHALL preserve `command`, optional `timeout`, cwd, selected interpreter settings, streaming, native result semantics and cancellation. The optional boolean `skipCheck` SHALL default to `false`. Explicit `true` SHALL bypass parsing and subsequent review for that submission only, never permissions, correction limits or prior-effect handling.
 
 The same extension SHALL support official Pi and the xz fork with default process ownership enabled. It SHALL use public host APIs without an ownership opt-out or private process registry.
 
+#### Scenario: Native shell compatibility
+- **WHEN** Pi enables `bash` but not `powershell` and permits `shell`
+- **THEN** the model can call `bash` and `shell`, but not `powershell`. A `bash` failure returns directly without private review.
+- **WHEN** the user deactivates `shell`
+- **THEN** the model sees the original `bash` description without the recommendation.
+
 #### Scenario: Fork with process ownership enabled
 - **WHEN** the extension runs a long native command or direct interpreter on the supported xz host
-- **THEN** the agent sees `shell` rather than the two old execution tools, `process_list` shows the process and cancellation stops it.
+- **THEN** the agent sees `shell` alongside the enabled native tools, `process_list` shows the process and cancellation stops it.
 
 #### Scenario: Ordinary successful command
 - **WHEN** a valid command exits zero on its first attempt

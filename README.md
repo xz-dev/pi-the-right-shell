@@ -2,7 +2,7 @@
 
 Run a script in its own interpreter from Pi. The agent submits source to `shell` instead of wrapping it in Bash quotes or a heredoc. Successful commands run once without model review. Interactive `!` commands are unchanged.
 
-## Load and migrate
+## Load and verify
 
 Install with `pi install git:github.com/xz-dev/pi-the-right-shell` and restart Pi. To remove it, use `pi remove git:github.com/xz-dev/pi-the-right-shell` and restart.
 
@@ -15,9 +15,13 @@ pi -e "$PWD/index.ts"
 
 To isolate the extension, start `pi -ne -e "$PWD/index.ts"` instead. The active agent reviews failures directly. No additional extension or service is required.
 
-**Breaking change:** migrate agent prompts, tool lists and permission hooks from `bash` and `powershell` to `shell`. Inspect the source, interpreter and arguments, custom checker and nested calls, not just the tool name. A policy that only handles the old names can miss new requests. The extension replaces enabled built-in execution entries on supported hosts. It does not turn on a disabled shell environment. Keep process ownership enabled on the xz fork. Official Pi and xz Pi 1.10.0-xz.520 or newer use the same extension.
+Pi keeps its enabled `bash` and `powershell` tools alongside `shell`. When `shell` is active, the extension adds a recommendation to the start of each built-in shell's description. The native tools keep their parameters and execution behavior. Only `shell` checks scripts and reviews failures. The extension respects Pi's tool restrictions. To disable this extension's execution tool, use `--exclude-tools shell`. The `--tools -shell` modifier only changes Pi's initial selection, before this extension registers `shell`.
 
-In a clean session ask Pi to list active tools, run `git status` with `shell`, and print `42` with `shell` set to `python3`. Expect `shell` and `shell_history`, not separate Bash and PowerShell entries. Start a **new session** without the extension to restore the native tools. When resuming a session that recorded `shell` after unloading, add `--tools +bash` to the resume command. Pi restores the saved tool selection, so restart alone need not reactivate Bash on that branch. Restore the old permission rules if rolling back. Loading a session does not replay or undo commands.
+Pi identifies built-ins by `sourceInfo.source === "builtin"`. Extension overrides and SDK `customTools` do not receive the hint. Custom runtimes that supply `baseToolsOverride` get the hint on matching IDs because Pi reports those tools as built-ins. Their execution stays unchanged.
+
+**Permission hooks:** cover both the native tools and `shell`. For `shell`, inspect the source, interpreter, arguments, custom checker and nested calls. Keep process ownership enabled on the xz fork. Official Pi and xz Pi 1.10.0-xz.520 or newer use the same extension.
+
+In a fresh default session, ask Pi to run `git status` with `bash` and print `42` with `shell` set to `python3`. Expect both execution tools and `shell_history`. Older sessions can remember a tool selection without Bash. To restore it, add `--tools +bash` when resuming.
 
 ## Tool arguments
 
