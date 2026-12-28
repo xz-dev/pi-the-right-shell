@@ -41,8 +41,6 @@ for (const flavor of ["official", "fork"]) {
       const command = fork ? process.env.PI_FORK_BIN! : process.execPath;
       const args = fork ? [] : [resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")];
       args.push("--offline", "-ne", "-ns", "-np", "-nc", "--no-themes", "--session-dir", dir, "--session-id", id);
-      // A resumed transcript remembers `shell`, not `bash`; the unloaded extension cannot change that selection.
-      if (phase === "unload") args.push("--tools", "+bash");
       if (phase !== "unload") args.push("-e", resolve("index.ts"));
       args.push("-e", resolve("test/provider.ts"), "--provider", "right-shell-test", "--model", "script", "-p", "probe");
       const result = spawnSync(command, args, { cwd, timeout: 25000, encoding: "utf8", env: {
@@ -51,8 +49,9 @@ for (const flavor of ["official", "fork"]) {
       } });
       assert.equal(result.status, 0, result.error?.message ?? result.stderr.slice(-1000));
       const records = result.stderr.split("\n").filter((line) => line.startsWith("PROBE:")).map((line) => JSON.parse(line.slice(6)));
-      assert.equal(records[0]?.wrapped, phase !== "unload", result.stderr.slice(0, 600));
-      assert.equal(records[0].native, phase === "unload");
+      assert.equal(records[0]?.shell, phase !== "unload", result.stderr.slice(0, 600));
+      assert.equal(typeof records[0].bash, "string");
+      assert.equal(records[0].bash.startsWith("For other interpreters, prefer the `shell` tool"), phase !== "unload");
       assert.equal(records[0].history, phase !== "unload");
       assert.equal(records[0].owned, fork);
       t.diagnostic(`${phase}: ${records[0].version}`);

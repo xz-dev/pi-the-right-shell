@@ -1,6 +1,7 @@
 import { VERSION } from "@earendil-works/pi-coding-agent";
 
-export type ShellName = "bash" | "powershell";
+export const shellToolIds = ["bash", "powershell"] as const;
+export type ShellName = typeof shellToolIds[number];
 export interface InstallationPlan {
   readonly wrap: readonly ShellName[];
   readonly limitation?: string;
@@ -17,8 +18,7 @@ export function planShellInstallation(input: {
   if (fork && +fork[1] === 1 && (+fork[2] < 10 || (+fork[2] === 10 && +fork[3] < 520))) {
     return { wrap: [], limitation: "Upgrade xz Pi to 1.10.0-xz.520 or newer. Keeping the native shell tools for process cleanup." };
   }
-  const shells: ShellName[] = ["bash", "powershell"];
-  return { wrap: shells.filter((shell) => input.activeTools.includes(shell)) };
+  return { wrap: shellToolIds.filter((shell) => input.activeTools.includes(shell)) };
 }
 
 /** @deprecated Kept for existing SDK callers. Installation never reads this switch. */

@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 import {
   createBashToolDefinition, createPowerShellToolDefinition, SettingsManager, VERSION,
   type AgentToolResult, type AgentToolUpdateCallback, type BashToolDetails, type BashToolInput,
-  type ExtensionAPI, type ExtensionToolContext,
+  type ExtensionAPI, type ExtensionToolContext, type ToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { invocation, type Invocation } from "./interpreters.ts";
+import { shellToolIds } from "./ownership.ts";
 
 export type Input = BashToolInput & { shell?: string | string[]; check?: string[]; skipCheck?: boolean };
 export type Result = AgentToolResult<BashToolDetails | undefined>;
@@ -63,13 +64,18 @@ function direct(cwd: string, { argv: [file, ...args], stdin }: Invocation) {
   } });
 }
 
+function isBuiltinShell({ name, sourceInfo }: ToolInfo) {
+  return sourceInfo.source === "builtin" && shellToolIds.some(id => id === name);
+}
+
 const argv = Type.Array(Type.String(), { minItems: 1 });
 export function registerShells(pi: ExtensionAPI, execute: (call: Call) => Promise<Result>, cwd?: string) {
   pi.on("session_start", (_, ctx) => {
     const active = pi.getActiveTools();
     const tools = pi.getAllTools();
-    const builtins = tools.filter(({ name, sourceInfo }) => sourceInfo.source === "builtin" &&
-      (name === "bash" || (name === "powershell" && process.platform === "win32"))).map(t => t.name);
+    // Pi registers PowerShell on every platform, but its local backend requires Windows.
+    const builtins = tools.filter(isBuiltinShell).map(t => t.name)
+      .filter(name => name !== "powershell" || process.platform === "win32");
     if (!builtins.length) return;
     const names = builtins.filter(name => active.includes(name));
     if (!supported(VERSION) || tools.some(t => t.name === "shell")) {
@@ -83,8 +89,16 @@ export function registerShells(pi: ExtensionAPI, execute: (call: Call) => Promis
     const native = name === "bash" ? createBashToolDefinition(cwd ?? ctx.cwd, { shellPath, commandPrefix: prefix })
       : createPowerShellToolDefinition(cwd ?? ctx.cwd);
     pi.registerTool({
-      // Pi activates pending transcript tools on registration, even when neither native name is active.
-      ...native, name: "shell", label: "Shell", defaultActive: false,
+      ...native, name: "shell", label: "Shell", defaultActive: names.length > 0,
+      prepareLoadout({ declared }) {
+        const descriptions: Record<string, string> = {};
+        for (const { name, description } of pi.getAllTools().filter(isBuiltinShell)) {
+          if (declared.some(tool => tool.name === name)) {
+            descriptions[name] = "For other interpreters, prefer the `shell` tool instead of wrapping code in Bash or PowerShell. " + description;
+          }
+        }
+        return { descriptions };
+      },
       description: "Run source in the default shell or an installed interpreter. Use a name for built-in checks or literal argv for stdin. Missing checks retain failure review.",
       promptSnippet: "Run commands or scripts directly in a selected interpreter",
       parameters: Type.Object({
@@ -105,8 +119,10 @@ export function registerShells(pi: ExtensionAPI, execute: (call: Call) => Promis
         });
       },
     });
-    if (names.length && pi.getAllTools().some(t => t.name === "shell")) {
-      pi.setActiveTools([...active.filter(tool => !names.includes(tool)), "shell"]);
+    // Registration can reactivate the entire allowlist. Keep a narrower session selection.
+    const refreshed = pi.getActiveTools();
+    if (refreshed.some(id => id !== "shell" && !active.includes(id))) {
+      pi.setActiveTools(names.length && refreshed.includes("shell") ? [...active, "shell"] : active);
     }
   });
 }

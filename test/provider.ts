@@ -20,14 +20,7 @@ export default function probe(pi: ExtensionAPI) {
   const commands = ["prnitf 'ok", "false", "echo one >> log ; prnitf no"];
   let turn = 0, reviews = 0;
   let owned = false;
-  pi.on("session_start", () => {
-    const tools = pi.getAllTools();
-    owned = pi.getActiveTools().includes("process_list");
-    const active = pi.getActiveTools();
-    emit({ version: VERSION, owned, wrapped: active.includes("shell") && !active.includes("bash") && !active.includes("powershell") &&
-      JSON.stringify(tools.find((t) => t.name === "shell")?.parameters).includes("skipCheck"), native: active.includes("bash"),
-      history: tools.some((t) => t.name === "shell_history") });
-  });
+  let inspected = false;
   pi.on("tool_execution_end", (e) => {
     if (!e.parentToolCallId) emit({ id: e.toolCallId, error: e.isError, result: e.result });
     if (phase === "resume" && e.toolName === "shell_history") {
@@ -60,6 +53,14 @@ export default function probe(pi: ExtensionAPI) {
     streamSimple(model, context, options) {
       const stream = createAssistantMessageEventStream();
       const tools = getCurrentTools(context.messages);
+      if (!inspected) {
+        inspected = true;
+        owned = tools.some(t => t.name === "process_list");
+        const bash = tools.find(t => t.name === "bash");
+        emit({ version: VERSION, owned, bash: bash?.description,
+          shell: tools.some(t => t.name === "shell" && JSON.stringify(t.parameters).includes("skipCheck")),
+          history: tools.some(t => t.name === "shell_history") });
+      }
       let call;
       if (tools.some((tool) => tool.name === "submit_shell_review")) {
         if (phase === "cleanup" && options?.sessionId && !timers.has(options.sessionId)) {
