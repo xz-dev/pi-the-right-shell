@@ -7,6 +7,7 @@ import { checked } from "./call.ts";
 import type { StoredTrace } from "./history.ts";
 import type { ShellName } from "./ownership.ts";
 import { permissions } from "./permissions.ts";
+import { progressRenderer } from "./progress.ts";
 import type { WorkspaceLease } from "./replay.ts";
 import { nativeShellInput, shellInputSchema, type ShellInput } from "./schema.ts";
 
@@ -20,7 +21,7 @@ export interface Call {
   update?: AgentToolUpdateCallback<BashToolDetails | undefined>;
   shellPath?: string;
   prefix?: string;
-  run(signal?: AbortSignal): Promise<Result>;
+  run(signal?: AbortSignal, onUpdate?: Call["update"]): Promise<Result>;
 }
 
 export interface WrappedShellOptions {
@@ -50,10 +51,11 @@ export function createWrappedShellTool(shell: ShellName, options: WrappedShellOp
   const auth = options.auth ?? permissions();
   return {
     ...native,
+    renderResult: progressRenderer(native.renderResult!),
     parameters: shellInputSchema,
     async execute(id, input, signal, update, ctx) {
       const call: Call = { shell, id, input, ctx, signal, update, shellPath, prefix,
-        run: (abort = signal) => native.execute(id, nativeShellInput(input), abort, update, ctx) };
+        run: (abort = signal, onUpdate = update) => native.execute(id, nativeShellInput(input), abort, onUpdate, ctx) };
       const authorized = auth.reenter(call);
       if (authorized) return authorized;
       signal?.throwIfAborted();

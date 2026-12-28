@@ -18,7 +18,7 @@ export function output(result: Result) {
   return result.content.flatMap((b) => b.type === "text" ? [b.text] : []).join("\n").slice(-4096);
 }
 
-export function recovery(auth: ReturnType<typeof permissions>, current: () => boolean, steps: string[]) {
+export function recovery(auth: ReturnType<typeof permissions>, current: () => boolean, steps: string[], stage: (label: string) => void) {
   const outstanding: string[] = [];
   let warning: string | undefined;
   const stopped = (diagnostic: string): Guard => ({ kind: "stopped", diagnostic });
@@ -40,10 +40,13 @@ export function recovery(auth: ReturnType<typeof permissions>, current: () => bo
       for (const [index, step] of actions.entries()) {
         if (!live() || parent.signal?.aborted) return false;
         let ok = false;
+        const label = `Undo ${index + 1}/${actions.length}`;
+        stage(`${label} · Waiting for approval`);
         const result = await auth.request(parent, "undo", { ...step, ...limits }, signal, async (nested) => {
           if (!live() || parent.signal?.aborted || nested.signal?.aborted) return denied();
           steps.push(`Authorized undo ${index + 1}/${actions.length} (${nested.shell}): ${step.command}`);
           warning = `Restoration unconfirmed: undo ${index + 1}/${actions.length} did not complete successfully`;
+          stage(label);
           const result = await nested.run(nested.signal ? AbortSignal.any([signal, nested.signal]) : signal);
           steps.push(`Undo exit ${exitCode(result) ?? "unknown"}`);
           ok = !result.isError && exitCode(result) === 0;
@@ -60,10 +63,12 @@ export function recovery(auth: ReturnType<typeof permissions>, current: () => bo
     if (!check || skipCheck) return await restore(call) ? { kind: "ready" } : stopped(warning ?? "recovery refused");
     // Obtain checker permission first, but perform any required undo before repeating the checker.
     let checked: Result | undefined;
+    stage("Checker · Waiting for approval");
     const outcome = await auth.request(call, "checker", { shell: check, command, ...limits }, signal, async (checker) => {
       steps.push(`Authorized checker: ${JSON.stringify(check)}`);
       if (!await restore(checker) || !live() || checker.signal?.aborted) return denied();
       outstanding.push(`External check ${JSON.stringify(check)} on ${command}`);
+      stage("Running checker");
       checked = await checker.run(signal);
       steps.push(`Checker exit ${exitCode(checked) ?? "unknown"}`);
       return checked;

@@ -3,6 +3,7 @@ import test from "node:test";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { registerShells, supported } from "../src/native.ts";
 import { shellToolIds } from "../src/ownership.ts";
+import { assertNativeResult } from "./row.ts";
 import { host } from "./host.ts";
 import { accept, repair, scripted } from "./scripted.ts";
 import { existsSync } from "node:fs";
@@ -20,10 +21,10 @@ test("active native shell keeps settings, working directory, renderers and live 
   assert.equal(bash.promptSnippet, native.promptSnippet);
   assert.deepEqual(bash.promptGuidelines, native.promptGuidelines);
   assert.equal(bash.renderCall?.toString(), native.renderCall!.toString());
-  assert.equal(bash.renderResult?.toString(), native.renderResult!.toString());
+  assertNativeResult(bash, native);
   assert.match(JSON.stringify(def.parameters), /skipCheck/);
   assert.equal(def.renderCall?.toString(), native.renderCall!.toString());
-  assert.equal(def.renderResult?.toString(), native.renderResult!.toString());
+  assertNativeResult(def, native);
   const updates: string[] = [];
   const result = await tool().execute("native", { command: 'printf "%s %s %s" "$PRE" "$PWD" "$BASH"; sleep 0.15' }, undefined,
     (u) => updates.push(JSON.stringify(u.content)));

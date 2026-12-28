@@ -7,6 +7,7 @@ import {
 import { Type } from "typebox";
 import { invocation, type Invocation } from "./interpreters.ts";
 import { shellToolIds, type ShellName } from "./ownership.ts";
+import { progressRenderer } from "./progress.ts";
 import { nativeShellInput } from "./schema.ts";
 
 export type Input = BashToolInput & { shell?: string | string[]; check?: string[]; skipCheck?: boolean };
@@ -23,7 +24,7 @@ export interface Call {
   argv?: string[];
   shellPath?: string;
   prefix?: string;
-  run(signal?: AbortSignal): Promise<Result>;
+  run(signal?: AbortSignal, onUpdate?: Call["update"]): Promise<Result>;
 }
 
 // Older downstream releases attached process cleanup to built-ins only.
@@ -107,7 +108,7 @@ export function registerShells(pi: ExtensionAPI, execute: (call: Call) => Promis
       const schema = { ...native.parameters };
       schemas.set(name, schema);
       pi.registerTool({
-        ...native, parameters: schema, defaultActive: false,
+        ...native, renderResult: progressRenderer(native.renderResult!), parameters: schema, defaultActive: false,
         prepareLoadout({ declared }) {
           if (!declared.some(t => t.name === "shell" && t.parameters === parameters)) return;
           return { descriptions: { [name]: "For other interpreters, prefer the `shell` tool instead of wrapping code in Bash or PowerShell. " + native.description } };
@@ -117,7 +118,7 @@ export function registerShells(pi: ExtensionAPI, execute: (call: Call) => Promis
           return execute({
             nativeTool: name, ownsTool, shell: name, id, input: params, ctx: context, signal, update,
             ...(name === "bash" && { shellPath: bash.shellPath, prefix: bash.commandPrefix }),
-            run: (abort = signal) => native.execute(id, params, abort, update, context),
+            run: (abort = signal, onUpdate = update) => native.execute(id, params, abort, onUpdate, context),
           });
         },
       });
@@ -126,7 +127,7 @@ export function registerShells(pi: ExtensionAPI, execute: (call: Call) => Promis
     const prefix = name === "bash" ? bash.commandPrefix : undefined;
     const promptSnippet = "Run commands or scripts directly in a selected interpreter";
     if (!tools.some(t => t.name === "shell")) pi.registerTool({
-      ...native, name: "shell", label: "Shell", defaultActive: !!enabled,
+      ...native, renderResult: progressRenderer(native.renderResult!), name: "shell", label: "Shell", defaultActive: !!enabled,
       description: "Run source in the default shell or an installed interpreter. Use a name for built-in checks or literal argv for stdin. Missing checks retain failure review.",
       promptSnippet,
       parameters,
@@ -138,7 +139,7 @@ export function registerShells(pi: ExtensionAPI, execute: (call: Call) => Promis
         return execute({
           ownsTool, shell: Array.isArray(shell) ? JSON.stringify(shell) : shell ?? name, id, input, ctx: context, signal, update,
           ...(program ? { argv: program.argv } : { shellPath, prefix }),
-          run: (abort = signal) => target.execute(id, { command, timeout }, abort, update, context),
+          run: (abort = signal, onUpdate = update) => target.execute(id, { command, timeout }, abort, onUpdate, context),
         });
       },
     });

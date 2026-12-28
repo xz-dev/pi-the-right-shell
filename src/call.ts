@@ -3,6 +3,7 @@ import { runMemoryPrivateInquiry } from "pi-extension-utils/private-inquiry-feed
 import { decorate, saveTrace, type Trace } from "./history.ts";
 import type { Call, Result } from "./native.ts";
 import type { WrappedShellOptions } from "./wrap.ts";
+import { shellProgress } from "./progress.ts";
 import type { permissions } from "./permissions.ts";
 import { preflight } from "./preflight.ts";
 import { checkedSyntax } from "./interpreters.ts";
@@ -30,6 +31,7 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
   const current = () => !signal.aborted && parent.getSessionId() === session &&
     (!leaf || parent.getBranch().some((entry) => entry.id === leaf));
   const trace: Trace = { toolCallId: id, shell, original, steps: [], corrections: 0, outcome: "stopped" };
+  const progress = shellProgress(call, trace);
   const { steps } = trace;
   let open: ReturnType<typeof capture>;
   let continuation: ReturnType<NonNullable<typeof open>> | undefined;
@@ -43,7 +45,7 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
   steps.push(call.argv ? `Interpreter argv: ${JSON.stringify(call.argv)}` : setup);
   const customWrapper = call.nativeTool === "bash" && call.shellPath &&
     !["/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh"].includes(call.shellPath);
-  const replay = recovery(auth, current, steps);
+  const replay = recovery(auth, current, steps, progress.stage);
   let diagnostic = "No command executed";
   let reviewed = false;
   let evidence: Evidence | undefined;
@@ -64,7 +66,7 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
     }
     let result: Result;
     try {
-      result = await candidate.run(active);
+      result = await progress.run(candidate, active);
     } catch (error) {
       // Nested dispatch converts throws to outcomes. Never reuse evidence from before this attempt.
       trace.outcome = "termination unconfirmed";
@@ -88,6 +90,7 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
   async function check(command: string) {
     evidence = undefined;
     if (call.input.check) return true;
+    progress.stage("Checking syntax");
     const cwd = options.cwd || ctx.cwd;
     const parsed = options.check
       ? await options.check({ shell: shell === "powershell" ? "powershell" : "bash", command, commandPrefix: call.prefix,
@@ -121,6 +124,7 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
         async runAttempt() {
           while (evidence && trace.corrections < 3 && current()) {
             if (!open) return { kind: "setup-error", error: "No parent snapshot or model" };
+            progress.stage("Reviewing");
             continuation ??= open(signal, current);
             const prior = [setup, ...replay.outstanding].join("\n").slice(0, 2048);
             const decision = await continuation.review({ ...evidence, prior });
@@ -148,7 +152,8 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
             evidence = undefined;
             trace.outcome = "authorization refused";
             const input = { ...call.input, command, ...(skipCheck && !call.nativeTool ? { skipCheck: true } : {}) };
-            const outcome = await auth.request(call, "replacement", input, signal, async (nested) => {
+            progress.stage("Waiting for approval");
+            const outcome = await auth.request({ ...call, update: progress.stream }, "replacement", input, signal, async (nested) => {
               if (!current() || nested.signal?.aborted) return failure("Stale shell call");
               steps.push(`Authorized replacement: ${command}`);
               if (nested.argv) steps.push(`Interpreter argv: ${JSON.stringify(nested.argv)}`);
@@ -168,9 +173,12 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
     }
     const warning = replay.warning;
     if (warning) steps.push(warning);
-    if (!last) return failure(`Target not executed. ${warning ?? diagnostic}${reviewed ? ` (shell_history toolCallId=${id})` : ""}`);
+    if (!last) {
+      const error = failure(`Target not executed. ${warning ?? diagnostic}${reviewed ? ` (shell_history toolCallId=${id})` : ""}`);
+      return progress.finish(error);
+    }
     const result = decorate(last.result, original, last.command, last.count, id);
-    return warning ? { ...result, content: [{ type: "text", text: warning }, ...result.content] } : result;
+    return progress.finish(warning ? { ...result, content: [{ type: "text", text: warning }, ...result.content] } : result);
   } finally {
     // The provider keeps resources by child ID even after the parent branch becomes stale.
     try { continuation?.release(); } catch {

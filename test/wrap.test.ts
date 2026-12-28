@@ -9,6 +9,7 @@ import {
   createPowerShellToolDefinition,
   type ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
+import { assertNativeResult } from "./row.ts";
 import { nativeShellInput } from "../src/schema.ts";
 import { createWrappedShellTool, type WrappedShellOptions } from "../src/wrap.ts";
 
@@ -52,7 +53,7 @@ test("wrapped schemas keep native command and timeout fields and add skipCheck",
     assert.equal(wrapped.promptSnippet, native.promptSnippet);
     assert.deepEqual(wrapped.promptGuidelines, native.promptGuidelines);
     assert.equal(wrapped.renderCall?.toString(), native.renderCall?.toString());
-    assert.equal(wrapped.renderResult?.toString(), native.renderResult?.toString());
+    assertNativeResult(wrapped, native);
     assert.equal(wrapped.renderShell, native.renderShell);
     const nativeProps = (native.parameters as { properties: Record<string, unknown> }).properties;
     const wrappedProps = (wrapped.parameters as { properties: Record<string, unknown> }).properties;
