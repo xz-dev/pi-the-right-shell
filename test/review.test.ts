@@ -128,6 +128,27 @@ test("invalid or mixed decisions cannot cause an effect", () => {
   assert.deepEqual(validate(submission(plan)), plan);
 });
 
+test("shell snapshots the edited context without copying compacted history or extension state", async t => {
+  const { run, requests, session } = await scripted(t, [accept]);
+  const parent = session.sessionManager;
+  let reads = 0;
+  const archive = { get payload() { reads++; return "private state"; } };
+  parent.appendMessage({ role: "user", content: "obsolete", timestamp: 1 });
+  parent.appendCustomEntry("archived", archive);
+  const kept = parent.appendMessage({ role: "user", content: "original", timestamp: 2 });
+  parent.appendCompaction("earlier summary", kept, 100);
+  parent.appendContextEdit(kept, { content: "edited task" });
+  parent.appendCustomEntry("state", archive);
+  await run("true", "success");
+  assert.equal(reads, 0);
+  await run("false");
+  assert.equal(reads, 0);
+  const sent = JSON.stringify(requests[0][1].messages.slice(0, -1));
+  assert.match(sent, /earlier summary/);
+  assert.match(sent, /edited task/);
+  assert.doesNotMatch(sent, /obsolete|original|private state/);
+});
+
 test("active ancestry includes the completed sibling, not future messages or inherited images", async (t) => {
   const cwd = workspace(t);
   const parent = SessionManager.inMemory(cwd);

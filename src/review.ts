@@ -55,8 +55,8 @@ export function submission(reply: AssistantMessage) {
   return { ...call.arguments, action, command, effects };
 }
 
-function messages(child: SessionManager, block: boolean): Message[] {
-  return convertToLlm(child.buildSessionContext().messages).filter((m) => m.role !== "system").map((m) => {
+function messages(session: Call["ctx"]["sessionManager"], block: boolean): Message[] {
+  return convertToLlm(session.buildSessionProjection().messages).filter((m) => m.role !== "system").map((m) => {
     if (!block || (m.role !== "user" && m.role !== "toolResult") || typeof m.content === "string") return m;
     return { ...m, content: m.content.map((part) => part.type === "image"
       ? { type: "text" as const, text: "Image reading is disabled." } : part) };
@@ -77,7 +77,9 @@ export function capture(pi: WrappedShellOptions["hooks"], call: Call) {
   const { ctx, shell, input } = call;
   const { model, modelRegistry, sessionManager: parent, cwd } = ctx;
   if (!model) return;
-  const entries = structuredClone(parent.getBranch());
+  // Snapshot only what the reviewer can see, not every pre-compaction entry and plugin snapshot.
+  const block = pi.blockImages();
+  const history = structuredClone(messages(parent, block));
   const parentSession = parent.getSessionFile();
   const systemPrompt = ctx.getSystemPrompt();
   const inherited = ctx.thinkingLevel ?? pi.getThinkingLevel();
@@ -85,9 +87,8 @@ export function capture(pi: WrappedShellOptions["hooks"], call: Call) {
   // Pi's generic clamp can round an unsupported ceiling upward.
   const thinking = ceiling === inherited ? inherited : getSupportedThinkingLevels(model)
     .findLast(level => THINKING_LEVELS.indexOf(level) <= THINKING_LEVELS.indexOf(ceiling)) ?? inherited;
-  const block = pi.blockImages();
   return (signal: AbortSignal, current: () => boolean) => {
-    const child = SessionManager.inMemory(cwd, { parentSession }, entries);
+    const child = SessionManager.inMemory(cwd, { parentSession });
     const sessionId = child.getSessionId();
     if (!sessionId || sessionId === parent.getSessionId()) throw new Error("Invalid private review session ID");
     let previous: string | undefined;
@@ -107,7 +108,7 @@ export function capture(pi: WrappedShellOptions["hooks"], call: Call) {
         child.appendMessage({ role: "user", content: `${instruction}\n${text}`, timestamp: Date.now() });
       }
       const reply = await modelRegistry.streamSimple(model, {
-        systemPrompt, messages: messages(child, block), tools: [submit],
+        systemPrompt, messages: [...history, ...messages(child, block)], tools: [submit],
       }, { sessionId, reasoning: thinking === "off" ? undefined : thinking,
         signal, maxRetries: 0 }).result();
       if (!current()) return;
