@@ -24,13 +24,13 @@ export function isolateHome(t: TestContext) {
   });
 }
 
-export async function host(t: TestContext, factory: ExtensionFactory, settings: Parameters<typeof SettingsManager.inMemory>[0] = {},
+export async function host(t: TestContext, factory: ExtensionFactory | ExtensionFactory[], settings: Parameters<typeof SettingsManager.inMemory>[0] = {},
   options: CreateAgentSessionOptions = {}) {
   const cwd = options.cwd ?? workspace(t);
   const agentDir = join(cwd, "agent");
   const settingsManager = SettingsManager.inMemory(settings);
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager,
-    extensionFactories: [factory], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
+    extensionFactories: Array.isArray(factory) ? factory : [factory], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true });
   await resourceLoader.reload();
   const { session } = await createAgentSession({
     cwd, agentDir, settingsManager, resourceLoader, model: getModel("anthropic", "claude-haiku-4-5")!,
@@ -39,6 +39,7 @@ export async function host(t: TestContext, factory: ExtensionFactory, settings: 
   t.after(() => session.dispose());
   const errors: string[] = [];
   await session.bindExtensions({ onError: (e) => errors.push(e.error) });
+  await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "test" }, { cwd });
   assert.deepEqual(errors, []);
   function tool(name = "shell") {
     const found = session.agent.state.tools.find((item) => item.name === name);

@@ -59,16 +59,20 @@ async function preflightBash(command: string, options: PreflightOptions, timeout
   const resolved = resolveBashShell(options.shellPath);
   if ("error" in resolved) return { kind: "error", diagnostic: resolved.error };
 
-  const dialect = await probeBashDialect(resolved.shell, options, timeoutMs);
-  if (dialect) return { kind: "error", diagnostic: dialect };
+  const sh = /(^|[/\\])sh(?:\.exe)?$/i.test(resolved.shell);
+  if (!sh) {
+    const dialect = await probeBashDialect(resolved.shell, options, timeoutMs);
+    if (dialect) return { kind: "error", diagnostic: dialect };
+  }
+  const args = sh ? ["-n"] : ["--noprofile", "--norc", "-n"];
 
   const effective = options.prefix ? `${options.prefix}\n${command}` : command;
-  const result = await checkBashScript(resolved.shell, effective, options, timeoutMs);
+  const result = await checkBashScript(resolved.shell, args, effective, options, timeoutMs);
   if (result.kind !== "invalid" || !options.prefix) return result;
 
   // A prefix belongs to the host, not to the editable command. If it cannot stand as valid
   // shell syntax and the effective script still fails, this is host setup rather than a command defect.
-  const prefixResult = await checkBashScript(resolved.shell, options.prefix, options, timeoutMs);
+  const prefixResult = await checkBashScript(resolved.shell, args, options.prefix, options, timeoutMs);
   if (prefixResult.kind === "error") return prefixResult;
   if (prefixResult.kind === "invalid") {
     return {
@@ -80,8 +84,6 @@ async function preflightBash(command: string, options: PreflightOptions, timeout
 }
 
 async function probeBashDialect(shell: string, options: PreflightOptions, timeoutMs: number): Promise<string | undefined> {
-  // Bash invoked as sh selects a different dialect but prints the same --version.
-  if (/(^|[/\\])sh(?:\.exe)?$/i.test(shell)) return `Unsupported Bash dialect at ${shell}.`;
   const probe = await runProcess(shell, ["--version"], "", options, timeoutMs);
   if (probe.timedOut) return `Bash dialect probe timed out after ${timeoutMs} ms for ${shell}.`;
   if (probe.spawnError) return `Bash syntax checker failed to start: ${probe.spawnError.message}`;
@@ -92,8 +94,8 @@ async function probeBashDialect(shell: string, options: PreflightOptions, timeou
   return undefined;
 }
 
-async function checkBashScript(shell: string, script: string, options: PreflightOptions, timeoutMs: number): Promise<CheckResult> {
-  const result = await runProcess(shell, ["--noprofile", "--norc", "-n"], script, options, timeoutMs);
+async function checkBashScript(shell: string, args: string[], script: string, options: PreflightOptions, timeoutMs: number): Promise<CheckResult> {
+  const result = await runProcess(shell, args, script, options, timeoutMs);
   if (result.timedOut) return { kind: "error", diagnostic: `Bash syntax checker timed out after ${timeoutMs} ms.` };
   if (result.spawnError) return { kind: "error", diagnostic: `Bash syntax checker failed to start: ${result.spawnError.message}` };
   if (result.code === null) {

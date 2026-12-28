@@ -1,20 +1,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { workspace } from "./host.ts";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { accept, repair, scripted, submission } from "./scripted.ts";
 
 test("checker failure cannot run a command or open a reviewer; only skipCheck bypasses it", async (t) => {
-  const { run, requests, tool, cwd } = await scripted(t, [], { settings: { shellPath: "/bin/sh" } });
+  const shellPath = join(workspace(t), "bash");
+  writeFileSync(shellPath, '#!/bin/sh\n[ "$1" = "--version" ] && exit 1\nexec /bin/sh "$@"\n', { mode: 0o755 });
+  const { run, requests, tool, cwd } = await scripted(t, [], { settings: { shellPath } });
   const result = await run("touch marker");
   assert.match(JSON.stringify(result.content), /Unsupported Bash dialect/);
   assert.ok(!existsSync(join(cwd, "marker")));
   assert.equal(requests.length, 0);
+  const native = await tool("bash").execute("custom", { command: "printf custom" });
+  assert.partialDeepStrictEqual(native.structuredContent, { output: "custom", exit_code: 0 });
   const bypass = await tool().execute("bypass", { command: "touch marker", skipCheck: true });
   assert.partialDeepStrictEqual(bypass.structuredContent, { exit_code: 0 });
   assert.ok(existsSync(join(cwd, "marker")));
+});
+
+test("native custom wrappers keep runtime review even when named sh", async t => {
+  const shellPath = join(workspace(t), "sh");
+  writeFileSync(shellPath, '#!/bin/sh\n[ "$1" = "-c" ] || exit 1\nexec /bin/sh "$@"\n', { mode: 0o755 });
+  const { tool, requests } = await scripted(t, [accept], { settings: { shellPath } });
+  const result = await tool("bash").execute("outer", { command: "exit 7" });
+  assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 7 });
+  assert.equal(requests.length, 1);
 });
 
 test("last allowed correction runs once and can still fail", async (t) => {

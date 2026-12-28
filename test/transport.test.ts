@@ -21,7 +21,7 @@ test("unified schema and interactive Bash are independent", async t => {
   const names = session.getActiveToolNames();
   assert.ok(names.includes("shell_history") && names.includes("shell"));
   assert.ok(names.includes("bash"));
-  assert.partialDeepStrictEqual((await tool("bash").execute("native", { command: "exit 7" })).structuredContent, { exit_code: 7 });
+  assert.partialDeepStrictEqual((await tool("bash").execute("native", { command: "printf ok" })).structuredContent, { output: "ok", exit_code: 0 });
   const schema = tool().parameters as { properties: Record<string, unknown> };
   assert.deepEqual(Object.keys(schema.properties).sort(), ["check", "command", "shell", "skipCheck", "timeout"]);
   assert.equal((await session.executeBash("printf interactive")).output, "interactive");

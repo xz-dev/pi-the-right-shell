@@ -37,8 +37,12 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
   let last: { command: string; result: Result; count: number } | undefined;
   const setup = call.input.shell === undefined && shell === "bash"
     ? `Fixed default interpreter: ${getShellConfig(call.shellPath).shell}. Host prefix reapplied before every default-shell execution (including default undo): ${JSON.stringify(call.prefix ?? "")}`
+    : call.nativeTool === "powershell"
+    ? "Fixed interpreter: PowerShell. An omitted undo selector uses this same PowerShell backend."
     : `Fixed interpreter: ${shell}. No host prefix on explicit selectors. Omitted undo selector uses the host default and its configured setup.`;
   steps.push(call.argv ? `Interpreter argv: ${JSON.stringify(call.argv)}` : setup);
+  const customWrapper = call.nativeTool === "bash" && call.shellPath &&
+    !["/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh"].includes(call.shellPath);
   const replay = recovery(auth, current, steps);
   let diagnostic = "No command executed";
   let reviewed = false;
@@ -88,6 +92,8 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
     const parsed = options.check
       ? await options.check({ shell: shell === "powershell" ? "powershell" : "bash", command, commandPrefix: call.prefix,
           shellPath: options.shellPath, powershellPath: options.powershellPath, signal })
+      : customWrapper
+      ? { kind: "none" as const } // Unknown host wrappers support -c, not necessarily a parse-only mode.
       : call.input.shell === undefined
       ? await preflight(shell === "powershell" ? "powershell" : "bash", command, { cwd, shellPath: call.shellPath, prefix: call.prefix, signal })
       : await checkedSyntax(call.input.shell, command, { cwd, signal });
@@ -141,7 +147,7 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
             }
             evidence = undefined;
             trace.outcome = "authorization refused";
-            const input = { ...call.input, command, ...(skipCheck ? { skipCheck: true } : {}) };
+            const input = { ...call.input, command, ...(skipCheck && !call.nativeTool ? { skipCheck: true } : {}) };
             const outcome = await auth.request(call, "replacement", input, signal, async (nested) => {
               if (!current() || nested.signal?.aborted) return failure("Stale shell call");
               steps.push(`Authorized replacement: ${command}`);

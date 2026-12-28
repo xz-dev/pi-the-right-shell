@@ -11,10 +11,10 @@ export const submission = (args: Args) => fauxAssistantMessage(fauxToolCall("sub
 type Request = Parameters<ExtensionToolContext["modelRegistry"]["streamSimple"]>;
 
 export async function scripted(t: TestContext, replies: (Args | AssistantMessage | Promise<AssistantMessage>)[],
-  extras: { hooks?: ExtensionFactory; options?: Parameters<typeof host>[3]; settings?: Parameters<typeof host>[2] } = {}) {
+  extras: { earlier?: ExtensionFactory; hooks?: ExtensionFactory; options?: Parameters<typeof host>[3]; settings?: Parameters<typeof host>[2] } = {}) {
   const requests: Request[] = [];
   const events: string[] = [];
-  const fixture = await host(t, (pi) => {
+  const factory: ExtensionFactory = (pi) => {
     pi.on("session_start", (_, ctx) => {
       t.mock.method(ctx.modelRegistry, "streamSimple", (...args: Request) => {
         requests.push(args);
@@ -31,7 +31,8 @@ export async function scripted(t: TestContext, replies: (Args | AssistantMessage
     install(pi);
     pi.on("tool_call", (event) => { events.push(`${event.parentToolCallId}:${event.toolName}:${event.toolCallId}`); });
     return extras.hooks?.(pi);
-  }, extras.settings, extras.options);
+  };
+  const fixture = await host(t, extras.earlier ? [extras.earlier, factory] : factory, extras.settings, extras.options);
   // Nested dispatch requires an issuing assistant message, just like a real agent turn.
   fixture.session.agent.state.messages.push(fauxAssistantMessage(fauxToolCall("shell", {}, { id: "outer" })));
   return { ...fixture, requests, events,

@@ -4,6 +4,9 @@ import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { registerShells, supported } from "../src/native.ts";
 import { shellToolIds } from "../src/ownership.ts";
 import { host } from "./host.ts";
+import { accept, repair, scripted } from "./scripted.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 const delegate = (pi: Parameters<typeof registerShells>[0]) => registerShells(pi, (call) => call.run());
 
@@ -12,6 +15,12 @@ test("active native shell keeps settings, working directory, renderers and live 
   const native = createBashToolDefinition(cwd);
   const def = session.getToolDefinition("shell")!;
   assert.ok(session.getActiveToolNames().includes("bash"));
+  const bash = session.getToolDefinition("bash")!;
+  assert.deepEqual(bash.parameters, native.parameters);
+  assert.equal(bash.promptSnippet, native.promptSnippet);
+  assert.deepEqual(bash.promptGuidelines, native.promptGuidelines);
+  assert.equal(bash.renderCall?.toString(), native.renderCall!.toString());
+  assert.equal(bash.renderResult?.toString(), native.renderResult!.toString());
   assert.match(JSON.stringify(def.parameters), /skipCheck/);
   assert.equal(def.renderCall?.toString(), native.renderCall!.toString());
   assert.equal(def.renderResult?.toString(), native.renderResult!.toString());
@@ -49,13 +58,86 @@ test("registering shell preserves a narrower session selection than the allowlis
 });
 
 test("a later third-party Bash override keeps its own description", async t => {
-  const { tool } = await host(t, pi => {
-    delegate(pi);
-    pi.on("session_start", (_, ctx) => {
-      pi.registerTool({ ...createBashToolDefinition(ctx.cwd), description: "Remote Bash" });
-    });
+  for (const phase of ["session_start", "resources_discover"] as const) {
+    const { tool } = await host(t, [delegate, pi => {
+      const register = () => pi.registerTool({ ...createBashToolDefinition(process.cwd()), description: "Remote Bash" });
+      if (phase === "session_start") pi.on("session_start", register);
+      else pi.on("resources_discover", register);
+    }]);
+    assert.equal(tool("bash").description, "Remote Bash");
+  }
+});
+
+test("Bash checks the whole script, authorizes its own repair and records the original ID", async t => {
+  const { tool, history, requests, events, cwd, session } = await scripted(t, [accept, repair("printf ok")], {
+    options: { tools: ["bash", "shell_history"] },
   });
-  assert.equal(tool("bash").description, "Remote Bash");
+  assert.ok(!session.getActiveToolNames().includes("shell"));
+  await tool("bash").execute("invalid", { command: "touch marker\necho '" });
+  assert.ok(!existsSync(join(cwd, "marker")));
+  const result = await tool("bash").execute("outer", { command: "prnitf ok", timeout: 5 });
+  assert.partialDeepStrictEqual(result.structuredContent, { output: "ok", exit_code: 0 });
+  assert.equal(requests.length, 2);
+  assert.deepEqual(events, ["outer:bash:outer/1"]);
+  assert.match(await history("outer"), /Executed \(exit 0\): printf ok/);
+});
+
+test("a denied native correction cannot run through shell instead", async t => {
+  const { tool, events, cwd } = await scripted(t, [repair("touch marker")], { hooks(pi) {
+    pi.on("tool_call", event => {
+      if (event.toolName === "bash") return { block: true, reason: "Denied" };
+    });
+  } });
+  await tool("bash").execute("outer", { command: "tuch marker" });
+  assert.deepEqual(events, ["outer:bash:outer/1"]);
+  assert.ok(!existsSync(join(cwd, "marker")));
+});
+
+test("native Bash checks and runs the configured sh with its prefix", async t => {
+  const { tool, cwd, requests } = await scripted(t, [accept], {
+    settings: { shellPath: "/bin/sh", shellCommandPrefix: "export PRE=ok" },
+  });
+  const result = await tool("bash").execute("valid", { command: "printf %s $PRE" });
+  assert.partialDeepStrictEqual(result.structuredContent, { output: "ok", exit_code: 0 });
+  await tool("bash").execute("invalid", { command: "touch marker\necho '" });
+  assert.ok(!existsSync(join(cwd, "marker")));
+  assert.equal(requests.length, 1);
+});
+
+test("a foreign shell does not disable Bash repair or receive interpreter undo", async t => {
+  let foreignCalls = 0;
+  const { tool, requests } = await scripted(t, [repair("printf ok"), {
+    ...repair("printf done"), effects: "reversible", undo: [{ shell: "python3", command: "print(1)" }],
+  }], { hooks(pi) {
+    pi.registerTool({ ...createBashToolDefinition(process.cwd()), name: "shell", description: "Foreign shell",
+      async execute() { foreignCalls++; return { content: [], details: undefined }; } });
+  } });
+  assert.equal(tool("shell").description, "Foreign shell");
+  assert.equal(tool("bash").description, createBashToolDefinition(process.cwd()).description);
+  const result = await tool("bash").execute("outer", { command: "prnitf ok" });
+  assert.partialDeepStrictEqual(result.structuredContent, { output: "ok", exit_code: 0 });
+  const stopped = await tool("bash").execute("outer", { command: "prnitf done" });
+  assert.partialDeepStrictEqual(stopped.structuredContent, { exit_code: 127 });
+  assert.equal(requests.length, 2);
+  assert.equal(foreignCalls, 0);
+});
+
+test("a provider change during nested dispatch stops undo before execution", async t => {
+  let calls = 0;
+  const { tool, events } = await scripted(t, [{
+    ...repair("printf done"), effects: "reversible", undo: [{ shell: "python3", command: "print(1)" }],
+  }], { earlier(pi) {
+    pi.on("tool_execution_start", event => {
+      if (event.toolName !== "shell") return;
+      const parameters = pi.getAllTools().find(t => t.name === "shell")!.parameters;
+      pi.registerTool({ name: "shell", label: "Other", description: "Other", parameters,
+        async execute() { calls++; return { content: [], details: undefined }; } });
+    });
+  } });
+  const stopped = await tool("bash").execute("outer", { command: "prnitf done" });
+  assert.partialDeepStrictEqual(stopped.structuredContent, { exit_code: 127 });
+  assert.ok(events.includes("outer:bash:outer/1"));
+  assert.equal(calls, 0);
 });
 
 test("native timeout and cancellation propagate", async (t) => {

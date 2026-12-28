@@ -76,7 +76,7 @@ export default function probe(pi: ExtensionAPI) {
         call = fauxToolCall("shell_history", { toolCallId: "probe-0", offset, maxTokens: 80 }, { id: `page-${offset}` });
       } else if (phase === "load") {
         const i = turn++;
-        if (i < commands.length) call = fauxToolCall("shell", { command: commands[i] }, { id: `probe-${i}` });
+        if (i < commands.length) call = fauxToolCall(i === 0 ? "bash" : "shell", { command: commands[i] }, { id: `probe-${i}` });
         else if (i === 3) call = fauxToolCall("shell_history", {}, { id: "history" });
         else if (i === 4 && owned) call = fauxToolCall("probe_ownership", {}, { id: "ownership" });
         else emit({ reviews });

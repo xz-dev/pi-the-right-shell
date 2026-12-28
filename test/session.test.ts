@@ -58,6 +58,7 @@ test("both ownership settings install repair and resume existing history", async
       model: model as never,
     });
     await session.bindExtensions({});
+    await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "test" }, { cwd });
     assert.deepEqual(extensionsResult.errors, []);
     const names = session.agent.state.tools.map((tool) => tool.name);
     assert.ok(names.includes("shell"));
@@ -94,6 +95,7 @@ test("both ownership settings install repair and resume existing history", async
         model: model as never,
       });
       await owned.session.bindExtensions({});
+      await owned.session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "test" }, { cwd: ownedDir });
       const ownedBash = owned.session.agent.state.tools.find((tool) => tool.name === "shell");
       assert.match(JSON.stringify(ownedBash?.parameters), /skipCheck/);
       assert.ok(owned.session.agent.state.tools.some((tool) => tool.name === "shell_history"));
