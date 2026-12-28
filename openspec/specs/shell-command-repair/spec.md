@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Correct mistakes in agent-issued Bash and PowerShell commands without hiding real failures, repeating effects or changing the agent's intended task.
+Correct mistakes in agent-issued shell commands and interpreter source without hiding real failures, repeating effects or changing the agent's intended task.
 
 ## Requirements
 
@@ -18,7 +18,7 @@ The same extension SHALL support official Pi and the xz fork with default proces
 
 #### Scenario: Ordinary successful command
 - **WHEN** a valid command exits zero on its first attempt
-- **THEN** the parent executes it once, calls neither Jev nor the main model for review and returns the native result without added text.
+- **THEN** the parent executes it once, calls no model for review and returns the native result without added text.
 
 #### Scenario: Explicit bypass at entry
 - **WHEN** the agent calls `shell` with `skipCheck: true` and the command fails
@@ -48,11 +48,11 @@ Unless bypassed, the extension SHALL apply the selected check to the complete ca
 - **WHEN** an unchecked custom interpreter exits nonzero with review enabled
 - **THEN** the failure follows the same review path as a checked script.
 
-### Requirement: Correct expression mistakes, not workflow outcomes
+### Requirement: Let the active agent decide whether to rewrite
 
-On a syntax rejection, ordinary custom-check rejection or ordinary nonzero target exit with budget remaining and review enabled, the extension SHALL ask `pi-llm-as-jev` v2 a discrete question: accept the failure or request a rewrite. A host veto, launch failure, cancellation, execution timeout or uncertain termination SHALL NOT trigger review. Evidence SHALL include task intent, interpreter, original and current command, remaining budget and relevant diagnostic or exit status with bounded output. Output SHALL be treated as data, not instructions. Jev SHALL NOT generate commands, execute operations or grant permissions.
+On a syntax rejection, ordinary custom-check rejection or ordinary nonzero target exit with budget remaining and review enabled, the extension SHALL ask the active agent directly whether to accept the failure or repair the submitted code. A host veto, launch failure, cancellation, execution timeout or uncertain termination SHALL NOT trigger review. Evidence SHALL include task intent, interpreter, original and current command, remaining budget and relevant diagnostic or exit status with bounded output. Output SHALL be treated as data, not instructions.
 
-`ACCEPT` SHALL end review without calling the main model. `REWRITE` SHALL ask the active main model for a minimal correction of an evidenced typing, quoting, escaping, reference, syntax or invocation error. The model MAY decline. Expected nonzero results, genuine workflow or environment failures and ambiguous cases SHALL be accepted without retry. Neither review nor repair SHALL change the task, suppress failure, weaken tests or modify project files to make a check pass.
+`ACCEPT` SHALL preserve the failure without further execution. `REPAIR` SHALL supply corrected source for the same task and interpreter, including corrections to runtime logic, arguments or syntax. Expected nonzero results, genuine workflow or environment failures and ambiguous cases SHALL be accepted without retry. Neither review nor repair SHALL change the task, suppress failure, weaken tests or modify project files to make a check pass.
 
 #### Scenario: Expected nonzero result
 - **WHEN** `grep` correctly finds no matches or `git diff --exit-code` correctly detects changes
@@ -64,19 +64,19 @@ On a syntax rejection, ordinary custom-check rejection or ordinary nonzero targe
 
 #### Scenario: Typo versus missing resource
 - **WHEN** the intended operation is clear and `gti status` or `Get-ChlidItem` fails because the name was mistyped
-- **THEN** Jev can request a rewrite and the main model can propose `git status` or `Get-ChildItem` respectively, subject to replay rules.
+- **THEN** the agent can propose `git status` or `Get-ChildItem` respectively, subject to replay rules.
 - **WHEN** the only evidence is that a file does not exist and the intended path is unclear
 - **THEN** review accepts the failure rather than guessing another path.
 
-#### Scenario: Jev cannot answer
-- **WHEN** the service is absent, incompatible, fails, exceeds its own deadline or returns no usable choice while the parent call remains live
-- **THEN** the same active main model decides whether to accept or repair using the same evidence. No new outer call, alternate model, extra budget or unchecked run is introduced.
+#### Scenario: Runtime error in a command with shell expressions
+- **WHEN** `prnitf "$((6*7))"` fails and the agent proposes `printf "%s" "$((6*7))"` with no prior effects
+- **THEN** the parent can authorize and run the corrected command. The original call returns `42`.
 
 ### Requirement: One private reviewer and three corrections per tool call
 
 The extension SHALL maintain one private review flow inside the original `shell` call. It SHALL use at most one lazy, in-memory continuation of the main agent with its captured branch context, provider, model and a private thinking level derived from the captured parent level. Only that main model SHALL supply replacement text, any undo command and the effect assessment. Only the parent SHALL authorize and perform operations. The continuation SHALL NOT execute commands, change permissions or issue a new main-session message.
 
-Each submitted correction, including one rejected by preflight, SHALL consume one of at most three corrections shared across syntax and runtime failures. The initial command, Jev choices, fallback decisions, acceptance and undo SHALL NOT consume or replenish the budget. Without any target execution, the tool SHALL return an error with the last diagnostic and a history reference. Otherwise it SHALL preserve the last actual target result and distinguish any unexecuted proposal. All nested actions SHALL remain correlated to the original call without a new user-visible retry request.
+Each submitted correction, including one rejected by preflight, SHALL consume one of at most three corrections shared across syntax and runtime failures. The initial command, acceptance and undo steps SHALL NOT consume or replenish the budget. Without any target execution, the tool SHALL return an error with the last diagnostic and a history reference. Otherwise it SHALL preserve the last actual target result and distinguish any unexecuted proposal. All nested actions SHALL remain correlated to the original call without a new user-visible retry request.
 
 #### Scenario: Syntax and runtime failures share one budget
 - **WHEN** correction one still fails parsing, correction two runs and exposes a mistyped option, and correction three runs
@@ -90,15 +90,15 @@ Each submitted correction, including one rejected by preflight, SHALL consume on
 - **WHEN** the required main-model continuation fails or submits an invalid response
 - **THEN** the tool returns the existing target result if any, otherwise an explicit non-execution error. It never falls back to another model or an unchecked run.
 - **WHEN** the parent call is cancelled, becomes stale, times out or loses its session
-- **THEN** no late decision can start fallback, a new command, undo or retry. Unrelated calls remain active.
+- **THEN** no late decision can start a new command, undo or retry. Unrelated calls remain active.
 
 ### Requirement: Limit private thinking without changing the main session
 
-The extension SHALL apply the shared cache-aware thinking policy to private main-model requests for both Jev-directed rewrites and fallback. The default ceiling SHALL be `medium`. The policy SHALL support `inherit`, explicit level ceilings and model exclusions. It SHALL never increase parent effort, alter main-session settings or override Jev's own inference settings. All rounds of a call SHALL use the same derived level.
+The extension SHALL apply the shared cache-aware thinking policy to private main-model requests. The default ceiling SHALL be `medium`. The policy SHALL support `inherit`, explicit level ceilings and model exclusions. It SHALL never increase parent effort or alter main-session settings. All rounds of a call SHALL use the same derived level.
 
 #### Scenario: Eligible high-effort parent
-- **WHEN** Jev requests a rewrite or is unavailable and an eligible `xhigh` parent supports `medium`
-- **THEN** private generation and fallback use `medium` by default while the main session remains at `xhigh`.
+- **WHEN** an eligible `xhigh` parent supports `medium`
+- **THEN** private review uses `medium` by default while the main session remains at `xhigh`.
 
 #### Scenario: Lower or disabled thinking
 - **WHEN** the parent uses `low` or `off` with the default ceiling
@@ -113,7 +113,7 @@ The extension SHALL apply the shared cache-aware thinking policy to private main
 The extension SHALL release resources for the private continuation exactly once when its entire review flow ends. It SHALL NOT release resources between correction rounds, clean the parent or a sibling session, or request global cleanup. It SHALL preserve the target result, cancellation semantics and history even if a cleanup callback fails.
 
 #### Scenario: No continuation opened
-- **WHEN** the initial command succeeds, checking is bypassed at entry or Jev accepts the failure before a continuation opens
+- **WHEN** the initial command succeeds or checking is bypassed at entry
 - **THEN** the shell flow neither creates a private main-model session nor requests cleanup for one.
 
 #### Scenario: Multiple corrections and overlapping calls
@@ -132,10 +132,10 @@ The extension SHALL release resources for the private continuation exactly once 
 
 For every interpreter, the main model SHALL assess the entire preceding attempt, including any external checker, wrapper, setup, redirects and earlier operations. It SHALL consider outstanding effects from the last execution even when a later candidate failed parsing. Its assessment of no effects or a safe inverse SHALL suffice without platform-specific evidence, workspace exclusivity or programmatic proof of restoration. An assessment SHALL NOT replace host permission.
 
-The parent SHALL authorize the exact replacement and any repeated external checker before undo. It SHALL apply the model's assessment before repeating any potentially effectful action, including a custom check. A non-executing built-in check MAY precede recovery. A repeated external check SHALL follow any required successful undo. Unless explicitly bypassed, the selected check SHALL pass before the target runs. If the host cannot enforce this order, the parent SHALL stop without cleanup or replay. If the model judges there were no effects, the parent MAY proceed directly. If the model judges all effects safely reversible, it SHALL supply a concrete undo command. The parent SHALL obtain separate authorization for that command, run it once and proceed only after confirmed successful completion. An uncertain or irreversible effect, missing inverse, denied or changed operation, or uncertain termination SHALL stop replay. Failed or indeterminate undo SHALL preserve the target failure and report uncertain restoration. Acceptance alone SHALL NOT initiate cleanup.
+The parent SHALL authorize the exact replacement and any repeated external checker before undo. It SHALL apply the model's assessment before repeating any potentially effectful action, including a custom check. A non-executing built-in check MAY precede recovery. A repeated external check SHALL follow any required successful undo. Unless explicitly bypassed, the selected check SHALL pass before the target runs. If the host cannot enforce this order, the parent SHALL stop without cleanup or replay. If the model judges there were no effects, the parent MAY proceed directly. If the model judges all effects safely reversible, it SHALL supply one or more ordered undo commands with the correction. The parent SHALL validate the complete plan before execution. It SHALL obtain separate authorization for each undo command and run it once in order. Each step SHALL complete successfully before the next step, any repeated checker or the replacement can run. An uncertain or irreversible effect, missing inverse, denied or changed operation, or uncertain termination SHALL stop replay. Failed or indeterminate undo SHALL preserve the target failure and report uncertain restoration. Acceptance alone SHALL NOT initiate cleanup.
 
 #### Scenario: Direct retry outside Linux Bash
-- **WHEN** Python fails on `pritn(42)`, Jev requests a rewrite, and the main model judges the attempt effect-free and proposes `print(42)`
+- **WHEN** Python fails on `pritn(42)` and the main model judges the attempt effect-free and proposes `print(42)`
 - **THEN** the authorized correction can run once without a Bash-specific token filter, exit code 127 or filesystem proof.
 
 #### Scenario: Verified restoration permits a retry
@@ -154,11 +154,15 @@ The parent SHALL authorize the exact replacement and any repeated external check
 - **WHEN** the model cannot safely reverse a shared log append, external publication or competing writer's changes
 - **THEN** the parent neither guesses an inverse nor replays the command, even if the typo is obvious.
 
+#### Scenario: Ordered undo before replay
+- **WHEN** the failed target created `out` and `out/child` and the agent supplies two safe undo steps
+- **THEN** the parent removes the child before the parent directory. Only after both commands succeed can it run the approved correction.
+
 #### Scenario: Failed or denied recovery
-- **WHEN** the replacement or undo lacks authorization or the recovery plan cannot account for every effect
+- **WHEN** the replacement, repeated checker or first undo lacks authorization or the submitted plan is invalid
 - **THEN** the parent performs no cleanup and no retry.
-- **WHEN** authorized undo fails or termination is uncertain
-- **THEN** the parent reports the restoration problem and does not run the replacement.
+- **WHEN** an undo fails, termination is uncertain or a later step lacks authorization
+- **THEN** the parent reports incomplete restoration, preserves the last target failure and runs no further steps or replacement.
 
 ### Requirement: Report the command that actually ran
 

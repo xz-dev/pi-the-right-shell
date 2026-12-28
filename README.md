@@ -13,7 +13,7 @@ npm ci
 pi -e "$PWD/index.ts"
 ```
 
-To isolate the extension, start `pi -ne -e "$PWD/index.ts"` instead. To enable [pi-llm-as-jev](https://github.com/xz-dev/pi-llm-as-jev), load its v2 extension in the same Pi session. No separate service process is needed. Without Jev the active main model makes the review decision.
+To isolate the extension, start `pi -ne -e "$PWD/index.ts"` instead. The active agent reviews failures directly. No additional extension or service is required.
 
 **Breaking change:** migrate agent prompts, tool lists and permission hooks from `bash` and `powershell` to `shell`. Inspect the source, interpreter and arguments, custom checker and nested calls, not just the tool name. A policy that only handles the old names can miss new requests. The extension replaces enabled built-in execution entries on supported hosts. It does not turn on a disabled shell environment. Keep process ownership enabled on the xz fork. Official Pi and xz Pi 1.10.0-xz.520 or newer use the same extension.
 
@@ -65,21 +65,21 @@ Names require a compatible executable on PATH. Built-in checks parse the entire 
 
 ## What happens on failure
 
-A syntax rejection or ordinary nonzero exit can trigger one Jev choice: accept the result or request a rewrite. A valid acceptance returns the failure unchanged. If Jev is absent, incompatible, unavailable or fails to return a usable choice, the active main model makes the choice. Cancelling the parent call stops review rather than starting fallback.
+The active agent reviews syntax rejections and ordinary nonzero exits inside the original `shell` call. It sees the task, submitted code, diagnostic or exit status, recent output and earlier attempts. It can keep the failure, rewrite the code, or supply an ordered list of undo commands with the rewrite. Expected results such as `grep` finding no matches and genuine test failures should keep their original status.
 
-The active main model supplies any correction and assesses earlier effects in a private continuation of the original call. It can decline. It considers wrappers, prefixes, checker runs and previous executions. At most three proposals share one budget, even if parsing rejects them. An accepted test failure stays a failure. The plugin does not change tests or install packages to force success.
+For example, `pritn(42)` can become `print(42)` without cleanup. If a failed script created `out` and `out/child`, the agent can propose `rmdir out/child` followed by `rmdir out` before retrying. The initial command and undo steps do not count toward the limit of **three corrections**. Each proposal counts, even if parsing rejects it.
 
-**Replay relies on model judgment, not a filesystem proof or sandbox.** A wrong assessment can repeat a write or undo unrelated work. The parent asks Pi to authorize the actual replacement, any repeated external checker and any necessary undo before cleanup. If undo is required it runs once before repeating the checker or target. Uncertain effects, denied operations and failed undo stop replay. Exit zero from undo does not prove restoration.
+**Replay relies on model judgment, not a filesystem proof or sandbox.** A wrong assessment can repeat a write or undo unrelated work. The agent must consider wrappers, prefixes, redirects, external checkers and earlier executions. If effects are uncertain or irreversible, it must stop. Pi authorizes the replacement and any repeated external checker before cleanup. Each undo step requires separate authorization and a successful exit before the next step. If a step fails or Pi denies it, the extension stops without retrying. Earlier undo steps may already have changed the workspace. Exit zero does not prove restoration.
 
 The agent receives one final result with the last real target output and status. A changed execution adds the executed command or an original-to-final diff. Helper output does not replace the target result. If nothing executed, the tool reports the diagnostic instead of inventing an exit code.
 
 ### Private thinking and cleanup
 
-For both rewrites and fallback, the private main-model request normally uses at most `medium` thinking. An eligible `xhigh` session requests `medium`; `low` stays `low` and `off` stays off. If a level is unavailable, the extension chooses a supported lower level rather than rounding up. The main session and Jev's own inference settings do not change.
+The private review normally uses at most `medium` thinking. An eligible `xhigh` session requests `medium`; `low` stays `low` and `off` stays off. If a level is unavailable, the extension chooses a supported lower level rather than rounding up. The main session's settings do not change.
 
 The shared `pi-extension-utils/thinking-cap` policy preserves inherited effort for excluded model families and cache-sensitive APIs. Azure and Codex Responses inherit. OpenAI Responses and Anthropic Messages inherit unless the model explicitly supports mid-conversation effort changes. The shell uses the shared defaults, not Continue Watchdog's configuration.
 
-All corrections in one call reuse one private session. When review ends, including on error or cancellation, the extension releases provider resources for that session ID only. It does not close the parent or other calls. An initial success or immediate Jev acceptance opens no private main-model session.
+All corrections in one call reuse one private session. When review ends, including on error or cancellation, the extension releases provider resources for that session ID only. It does not close the parent or other calls. An initial success or explicit bypass opens no private session.
 
 ## History and privacy
 
@@ -91,24 +91,21 @@ shell_history({ toolCallId: "call-id-from-list", maxTokens: 512, offset: 9 })
 
 The list is newest first. Details are chronological under the original ID. Follow the one-based next offset with the same budget (default 1,024 estimated tokens). Old records remain readable on their session branch. Ordinary first-attempt success creates no repair record.
 
-Jev receives task and command evidence and bounded diagnostics. The active model uses its captured context for generation or fallback. Providers can differ. History stores interpreter, source, short reasons, decision source and operation outcomes, not private reasoning or complete output. Known environment secrets are redacted on a best-effort basis. Keep credentials out of source and argv and treat session files as sensitive.
+The active model uses the captured branch context and bounded failure evidence. History stores interpreter, source, short reasons and operation outcomes, not private reasoning or complete output. Known environment secrets are redacted on a best-effort basis. Keep credentials out of source and argv and treat session files as sensitive.
 
 ## Verification
 
 ```sh
 npm run typecheck
 npm test
-PI_FORK_BIN=/absolute/path/to/pi PWSH=/absolute/path/to/pwsh \
-  PI_JEV_ENTRY=/absolute/path/to/pi-llm-as-jev/src/index.ts npm run test:integration
+PI_FORK_BIN=/absolute/path/to/pi PWSH=/absolute/path/to/pwsh npm run test:integration
 ```
 
-Integration tests use isolated agent directories and an offline scripted provider. The fork, portable PowerShell and real Jev cases need the respective environment variables. Adapter fixtures cover unavailable selectors; fixture coverage is not a real runtime or Windows test.
+Integration tests use isolated agent directories and an offline scripted provider. The fork and portable PowerShell cases need the respective environment variables. Use the fork executable directly, not a wrapper that resolves it relative to `$HOME`. Adapter fixtures cover unavailable selectors; fixture coverage is not a real runtime or Windows test.
 
-Verified on Linux x86-64 with official Pi 1.11.0 and xz Pi 1.10.0-xz.520.1.ga499f530, both with and without the Jev v2 plugin. PowerShell 7.4.22 and 7.6.9 ran from portable installations. Other real executables tested: Bash, sh, ash, Fish, Python, Node, Ruby, Lua (including 5.1 and 5.4), LuaJIT, Perl, awk/gawk, jq, Tcl, Bun, Deno and SQLite.
+Verified on Linux x86-64 with official Pi 1.11.0 and xz Pi 1.12.0-xz.551.0.g0abe7c6b. PowerShell 7.4.22 and 7.6.9 ran from portable installations. Other real executables tested: Bash, sh, ash, Fish, Python, Node, Ruby, Lua (including 5.1 and 5.4), LuaJIT, Perl, awk/gawk, jq, Tcl, Bun, Deno and SQLite.
 
 Fixture-only in that environment: dash, Zsh, ksh/ksh93, mksh, PyPy/PyPy3, the `nodejs` alias, PHP, Lua 5.2/5.3, Rscript, Julia, Elixir, Nushell and cmd. The `powershell` alias was exercised with portable `pwsh`, not Windows PowerShell 5.1. Native Windows and macOS were not tested.
-
-In a live xz Pi run with `low` thinking, Jev requested a rewrite of `pritn(6 * 7)`. The one outer result returned `42`. The CLI reached `agent_settled` after 30.752 seconds and exited naturally 455 ms later with code zero. The thinking-level examples above were checked separately by capturing request options, not by timing this run.
 
 ## License
 
