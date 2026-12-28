@@ -15,11 +15,11 @@ pi -e "$PWD/index.ts"
 
 To isolate the extension, start `pi -ne -e "$PWD/index.ts"` instead. The active agent reviews failures directly. No additional extension or service is required.
 
-Pi keeps its enabled `bash` and `powershell` tools alongside `shell`. When `shell` is active, the extension adds a recommendation to the start of each built-in shell's description. The native tools keep their parameters and execution behavior. Only `shell` checks scripts and reviews failures. The extension respects Pi's tool restrictions. To disable this extension's execution tool, use `--exclude-tools shell`. The `--tools -shell` modifier only changes Pi's initial selection, before this extension registers `shell`.
+Pi keeps `bash` and `powershell` alongside `shell`. The native names, arguments, prompts and renderers stay familiar. All three use the same syntax checks, failure review, repair and history. When `shell` is active, a hint at the start of each native description recommends it for other interpreters. Only `shell` exposes `shell`, `check` and `skipCheck` arguments.
 
-Pi identifies built-ins by `sourceInfo.source === "builtin"`. Extension overrides and SDK `customTools` do not receive the hint. Custom runtimes that supply `baseToolsOverride` get the hint on matching IDs because Pi reports those tools as built-ins. Their execution stays unchanged.
+`--exclude-tools shell` removes the multi-interpreter entry, not the checks on enabled native tools. Disable the extension to restore unmodified execution. The extension installs the execution tools before the first agent run, after Pi finishes resource discovery. It leaves disabled tools inactive and skips third-party overrides registered during startup or discovery and synthesized SDK base tools. If another provider owns `shell`, native repair still works, but the extension never sends interpreter-specific undo steps to that provider.
 
-**Permission hooks:** cover both the native tools and `shell`. For `shell`, inspect the source, interpreter, arguments, custom checker and nested calls. Keep process ownership enabled on the xz fork. Official Pi and xz Pi 1.10.0-xz.520 or newer use the same extension.
+**Permission hooks:** a correction uses the original tool name. An undo without an interpreter uses the same native tool for a native call. An explicit interpreter requires `shell` and its own authorization. For `shell`, inspect the source, interpreter, arguments, custom checker and nested calls. Keep process ownership enabled on the xz fork. Official Pi and xz Pi 1.10.0-xz.520 or newer use the same extension.
 
 In a fresh default session, ask Pi to run `git status` with `bash` and print `42` with `shell` set to `python3`. Expect both execution tools and `shell_history`. Older sessions can remember a tool selection without Bash. To restore it, add `--tools +bash` when resuming.
 
@@ -29,7 +29,7 @@ In a fresh default session, ask Pi to run `git status` with `bash` and print `42
 {"command":"git status","timeout":10}
 ```
 
-Omit `shell` for Pi's native backend, including its configured shell path, cwd and command prefix. `timeout` is in seconds. Explicit selectors do not inherit the shell prefix.
+Omit `shell` for Pi's native backend, including its configured shell path, cwd and command prefix. If Pi resolves `sh` instead of Bash, the extension checks the script and prefix with that executable's `-n` mode. The native `bash` entry checks Pi's default backend and the standard `/bin` and `/usr/bin` paths for `bash` and `sh`. Other custom `shellPath` values retain runtime review without parser probes, even if a wrapper is named `bash` or `sh`. `shell` still requires a verified default checker unless you opt out or select an interpreter. `timeout` is in seconds. Explicit selectors do not inherit the shell prefix.
 
 ```json
 {"shell":"python3","command":"from pathlib import Path\nprint(Path.cwd())"}
@@ -69,7 +69,7 @@ Names require a compatible executable on PATH. Built-in checks parse the entire 
 
 ## What happens on failure
 
-The active agent reviews syntax rejections and ordinary nonzero exits inside the original `shell` call. It sees the task, submitted code, diagnostic or exit status, recent output and earlier attempts. It can keep the failure, rewrite the code, or supply an ordered list of undo commands with the rewrite. Expected results such as `grep` finding no matches and genuine test failures should keep their original status.
+The active agent reviews syntax rejections and ordinary nonzero exits inside the original `bash`, `powershell` or `shell` call. It sees the task, submitted code, diagnostic or exit status, recent output and earlier attempts. It can keep the failure, rewrite the code, or supply an ordered list of undo commands with the rewrite. Expected results such as `grep` finding no matches and genuine test failures should keep their original status.
 
 For example, `pritn(42)` can become `print(42)` without cleanup. If a failed script created `out` and `out/child`, the agent can propose `rmdir out/child` followed by `rmdir out` before retrying. The initial command and undo steps do not count toward the limit of **three corrections**. Each proposal counts, even if parsing rejects it.
 

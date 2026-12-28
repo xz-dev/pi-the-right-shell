@@ -8,7 +8,7 @@ Correct mistakes in agent-issued shell commands and interpreter source without h
 
 ### Requirement: Preserve the shell tool contract and provide an explicit escape
 
-On supported hosts with an enabled built-in shell, the extension SHALL expose `shell` alongside the enabled native tools when host policy permits. While `shell` is active, it SHALL prepend a recommendation to use `shell` for other interpreters to each declared built-in shell description. It SHALL preserve the original description, prompt metadata, parameters and native execution. It SHALL use Pi's `builtin` source classification and SHALL NOT enable disabled native tools or modify extension or SDK `customTools` overrides. It SHALL keep `shell_history`, leave interactive `!` and unrelated tools alone, and respect host restrictions.
+On supported hosts with an enabled built-in shell, the extension SHALL expose `shell` alongside the enabled native tools when host policy permits. While `shell` is active, it SHALL prepend a recommendation to use `shell` for other interpreters to each declared built-in shell description. It SHALL preserve the original description, prompt metadata, parameters, rendering and backend settings. Native calls SHALL share the checks, failure review, correction limits and history of `shell` without exposing plugin-only arguments. The extension SHALL NOT enable disabled native tools or replace third-party or synthesized SDK tools present after resource discovery. For a native `bash` call with an unknown custom shell executable, the extension SHALL retain runtime review without assuming a parser. A selected checker's failure SHALL still stop execution. It SHALL keep `shell_history`, leave interactive `!` and unrelated tools alone, and respect host restrictions.
 
 `shell` SHALL preserve `command`, optional `timeout`, cwd, selected interpreter settings, streaming, native result semantics and cancellation. The optional boolean `skipCheck` SHALL default to `false`. Explicit `true` SHALL bypass parsing and subsequent review for that submission only, never permissions, correction limits or prior-effect handling.
 
@@ -16,9 +16,15 @@ The same extension SHALL support official Pi and the xz fork with default proces
 
 #### Scenario: Native shell compatibility
 - **WHEN** Pi enables `bash` but not `powershell` and permits `shell`
-- **THEN** the model can call `bash` and `shell`, but not `powershell`. A `bash` failure returns directly without private review.
+- **THEN** the model can call `bash` and `shell`, but not `powershell`. The extension checks `bash` commands before execution and reviews eligible failures.
 - **WHEN** the user deactivates `shell`
-- **THEN** the model sees the original `bash` description without the recommendation.
+- **THEN** the model sees the original `bash` description without the recommendation. Checks and review remain active for `bash`.
+
+#### Scenario: Repair through a native entry
+- **WHEN** a `bash` or `powershell` call needs a correction
+- **THEN** Pi SHALL authorize the correction under the original tool name. The correction SHALL retain the same backend and timeout. A denial SHALL stop the correction. History SHALL use the original call ID.
+- **WHEN** an undo step specifies a different interpreter
+- **THEN** that step requires a separately authorized `shell` call. An undo without a selector uses the original native tool.
 
 #### Scenario: Fork with process ownership enabled
 - **WHEN** the extension runs a long native command or direct interpreter on the supported xz host
@@ -82,7 +88,7 @@ On a syntax rejection, ordinary custom-check rejection or ordinary nonzero targe
 
 ### Requirement: One private reviewer and three corrections per tool call
 
-The extension SHALL maintain one private review flow inside the original `shell` call. It SHALL use at most one lazy, in-memory continuation of the main agent with its captured branch context, provider, model and a private thinking level derived from the captured parent level. Only that main model SHALL supply replacement text, any undo command and the effect assessment. Only the parent SHALL authorize and perform operations. The continuation SHALL NOT execute commands, change permissions or issue a new main-session message.
+The extension SHALL maintain one private review flow inside the original `shell`, `bash` or `powershell` call. It SHALL use at most one lazy, in-memory continuation of the main agent with its captured branch context, provider, model and a private thinking level derived from the captured parent level. Only that main model SHALL supply replacement text, any undo command and the effect assessment. Only the parent SHALL authorize and perform operations. The continuation SHALL NOT execute commands, change permissions or issue a new main-session message.
 
 Each submitted correction, including one rejected by preflight, SHALL consume one of at most three corrections shared across syntax and runtime failures. The initial command, acceptance and undo steps SHALL NOT consume or replenish the budget. Without any target execution, the tool SHALL return an error with the last diagnostic and a history reference. Otherwise it SHALL preserve the last actual target result and distinguish any unexecuted proposal. All nested actions SHALL remain correlated to the original call without a new user-visible retry request.
 
