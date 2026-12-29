@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { cleanupSessionResources, getSupportedThinkingLevels, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { capThinkingLevel, skipsThinkingCap, THINKING_LEVELS } from "pi-extension-utils/thinking-cap";
-import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
+import { buildSessionProjection, convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { WrappedShellOptions } from "./wrap.ts";
 import type { Call } from "./native.ts";
 
@@ -55,8 +55,12 @@ export function submission(reply: AssistantMessage) {
   return { ...call.arguments, action, command, effects };
 }
 
-function messages(session: Call["ctx"]["sessionManager"], block: boolean): Message[] {
-  return convertToLlm(session.buildSessionProjection().messages).filter((m) => m.role !== "system").map((m) => {
+function messages(session: Call["ctx"]["sessionManager"], block: boolean, leaf?: string | null): Message[] {
+  if (leaf === null) return [];
+  const projection = leaf && leaf !== session.getLeafId()
+    ? buildSessionProjection(session.getBranch(leaf), leaf)
+    : session.buildSessionProjection();
+  return convertToLlm(projection.messages).filter((m) => m.role !== "system").map((m) => {
     if (!block || (m.role !== "user" && m.role !== "toolResult") || typeof m.content === "string") return m;
     return { ...m, content: m.content.map((part) => part.type === "image"
       ? { type: "text" as const, text: "Image reading is disabled." } : part) };
@@ -72,22 +76,23 @@ export interface Evidence {
   prior?: string;
 }
 
-// Snapshot before the first await, not after a sibling finishes or the shell exits.
-export function capture(pi: WrappedShellOptions["hooks"], call: Call) {
+// Bind the original settings now. Pi's append-only branch can be read later at the saved leaf.
+export function bindReview(pi: WrappedShellOptions["hooks"], call: Call, leaf: string | null) {
   const { ctx, shell, input } = call;
   const { model, modelRegistry, sessionManager: parent, cwd } = ctx;
   if (!model) return;
-  // Snapshot only what the reviewer can see, not every pre-compaction entry and plugin snapshot.
   const block = pi.blockImages();
-  const history = structuredClone(messages(parent, block));
   const parentSession = parent.getSessionFile();
   const systemPrompt = ctx.getSystemPrompt();
   const inherited = ctx.thinkingLevel ?? pi.getThinkingLevel();
-  const ceiling = skipsThinkingCap(model) ? inherited : capThinkingLevel(inherited);
-  // Pi's generic clamp can round an unsupported ceiling upward.
-  const thinking = ceiling === inherited ? inherited : getSupportedThinkingLevels(model)
-    .findLast(level => THINKING_LEVELS.indexOf(level) <= THINKING_LEVELS.indexOf(ceiling)) ?? inherited;
   return (signal: AbortSignal, current: () => boolean) => {
+    // Snapshot only what the reviewer can see, not every pre-compaction entry and plugin snapshot.
+    let history: Message[];
+    try { history = structuredClone(messages(parent, block, leaf)); } catch { return; }
+    const ceiling = skipsThinkingCap(model) ? inherited : capThinkingLevel(inherited);
+    // Pi's generic clamp can round an unsupported ceiling upward.
+    const thinking = ceiling === inherited ? inherited : getSupportedThinkingLevels(model)
+      .findLast(level => THINKING_LEVELS.indexOf(level) <= THINKING_LEVELS.indexOf(ceiling)) ?? inherited;
     const child = SessionManager.inMemory(cwd, { parentSession });
     const sessionId = child.getSessionId();
     if (!sessionId || sessionId === parent.getSessionId()) throw new Error("Invalid private review session ID");

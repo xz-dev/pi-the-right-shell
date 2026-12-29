@@ -27,9 +27,16 @@ test("skipCheck bypasses both stages once, with false and omitted remaining chec
 test("review is lazy and shares a single budget across parser and native failures", async (t) => {
   const { session, run, requests, events, history } = await scripted(t, [repair("prnitf 'bad"), repair("prnitf bad"), repair("printf bad")]);
   assert.ok(!session.getAllTools().some((def) => def.name === "submit_shell_review"));
+  let reads = 0;
+  session.sessionManager.appendMessage({ role: "user", timestamp: 1,
+    content: [{ type: "text", get text() { reads++; return "original task"; } }] });
   assert.partialDeepStrictEqual((await run("echo ok", "ok")).structuredContent, { exit_code: 0 });
   assert.equal(requests.length, 0);
-  const result = await run('prnitf "bad');
+  assert.equal(reads, 0);
+  const pending = run('prnitf "bad');
+  assert.equal(reads, 0);
+  const result = await pending;
+  assert.equal(reads, 1);
   assert.equal(requests.length, 3);
   assert.deepEqual(events, ["outer:shell:outer/1", "outer:shell:outer/2"]);
   assert.partialDeepStrictEqual(result.structuredContent, { exit_code: 0, output: "bad" });
@@ -165,6 +172,24 @@ test("active ancestry includes the completed sibling, not future messages or inh
   assert.doesNotMatch(JSON.stringify(context.messages), /later addition|BLOCKED/);
   assert.equal(context.systemPrompt, session.systemPrompt);
   assert.equal(options?.reasoning, session.thinkingLevel === "off" ? undefined : session.thinkingLevel);
+});
+
+test("an unreadable snapshot preserves the target result without opening review", async t => {
+  const { run, session, requests, history } = await scripted(t, []);
+  session.sessionManager.appendMessage({ role: "user", timestamp: 1,
+    content: [{ type: "text", get text(): string { throw new Error("unavailable"); } }] });
+  assert.partialDeepStrictEqual((await run("exit 7")).structuredContent, { exit_code: 7 });
+  assert.equal(requests.length, 0);
+  assert.match(await history("outer"), /review setup-error/);
+});
+
+test("review of an initially empty branch excludes messages added during execution", async t => {
+  const { run, session, requests } = await scripted(t, [accept]);
+  session.sessionManager.resetLeaf();
+  const pending = run("false");
+  session.sessionManager.appendMessage({ role: "user", content: "later task", timestamp: 1 });
+  await pending;
+  assert.equal(requests[0][1].messages.length, 1);
 });
 
 test("expected nonzero, ambiguous targets and injected instructions preserve the native failure", async (t) => {

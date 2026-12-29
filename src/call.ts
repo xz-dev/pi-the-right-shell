@@ -8,7 +8,7 @@ import type { permissions } from "./permissions.ts";
 import { preflight } from "./preflight.ts";
 import { checkedSyntax } from "./interpreters.ts";
 import { exitCode, output, recovery, type Plan } from "./replay.ts";
-import { capture, type Evidence } from "./review.ts";
+import { bindReview, type Evidence } from "./review.ts";
 
 function failure(text: string): Result {
   return { content: [{ type: "text", text }], details: undefined, isError: true };
@@ -29,13 +29,13 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
   const session = parent.getSessionId();
   const leaf = parent.getLeafId?.();
   const current = () => !signal.aborted && parent.getSessionId() === session &&
-    (!leaf || parent.getBranch().some((entry) => entry.id === leaf));
+    (!leaf || parent.getLeafId() === leaf || parent.getBranch().some((entry) => entry.id === leaf));
   const trace: Trace = { toolCallId: id, shell, original, steps: [], corrections: 0, outcome: "stopped" };
   const progress = shellProgress(call, trace);
   const { steps } = trace;
-  let open: ReturnType<typeof capture>;
-  let continuation: ReturnType<NonNullable<typeof open>> | undefined;
-  try { open = capture(hooks, call); } catch { /* A missing snapshot disables review, not checked execution. */ }
+  let open: ReturnType<typeof bindReview>;
+  let continuation: ReturnType<NonNullable<typeof open>>;
+  try { open = bindReview(hooks, call, leaf); } catch { /* Missing settings disable review, not checked execution. */ }
   let last: { command: string; result: Result; count: number } | undefined;
   const setup = call.input.shell === undefined && shell === "bash"
     ? `Fixed default interpreter: ${getShellConfig(call.shellPath).shell}. Host prefix reapplied before every default-shell execution (including default undo): ${JSON.stringify(call.prefix ?? "")}`
@@ -123,9 +123,9 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
       const inquiry = await runMemoryPrivateInquiry({ wholeAttemptLimit: 1, signal, isCurrent: current,
         async runAttempt() {
           while (evidence && trace.corrections < 3 && current()) {
-            if (!open) return { kind: "setup-error", error: "No parent snapshot or model" };
             progress.stage("Reviewing");
-            continuation ??= open(signal, current);
+            continuation ??= open?.(signal, current);
+            if (!continuation) return { kind: "setup-error", error: "No parent snapshot or model" };
             const prior = [setup, ...replay.outstanding].join("\n").slice(0, 2048);
             const decision = await continuation.review({ ...evidence, prior });
             if (!current()) return { kind: "cancelled" };
