@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runCheckerProcess, throwIfAborted, type ProcessOutcome } from "./checker-process.ts";
 
 export interface Invocation {
   argv: string[];
@@ -17,15 +17,6 @@ export interface CheckedSyntaxOptions {
 export type CheckedSyntaxResult =
   | { kind: "valid" | "none" }
   | { kind: "invalid" | "error"; diagnostic: string };
-
-interface ProcessOutcome {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-  spawnError?: Error;
-}
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MAX_DIAGNOSTIC_CHARS = 4_000;
@@ -358,76 +349,13 @@ async function runChecker(
   options: CheckedSyntaxOptions,
   timeoutMs: number,
 ): Promise<ProcessOutcome | CheckedSyntaxResult> {
-  const result = await runProcess(executable, args, input, options, timeoutMs);
+  const result = await runCheckerProcess(executable, args, input, options, timeoutMs, checkerEnvironment());
   if (result.timedOut) return { kind: "error", diagnostic: `${label} syntax checker timed out after ${timeoutMs} ms.` };
   if (result.spawnError) return { kind: "error", diagnostic: `${label} syntax checker failed to start: ${result.spawnError.message}` };
   if (result.code === null) {
     return { kind: "error", diagnostic: `${label} syntax checker terminated by signal ${result.signal ?? "unknown"}.` };
   }
   return result;
-}
-
-async function runProcess(
-  file: string,
-  args: string[],
-  input: string,
-  options: CheckedSyntaxOptions,
-  timeoutMs: number,
-): Promise<ProcessOutcome> {
-  throwIfAborted(options.signal);
-  return new Promise((resolve, reject) => {
-    const child = spawn(file, args, {
-      cwd: options.cwd,
-      env: checkerEnvironment(),
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let timedOut = false;
-    let aborted = false;
-    let settled = false;
-
-    const finish = (outcome: ProcessOutcome) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onAbort);
-      if (aborted || options.signal?.aborted) {
-        reject(abortError(options.signal));
-        return;
-      }
-      resolve(outcome);
-    };
-    const onAbort = () => {
-      aborted = true;
-      child.kill("SIGKILL");
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
-
-    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-    child.once("error", (error) => {
-      finish({
-        code: null, signal: null, timedOut, spawnError: error,
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-      });
-    });
-    child.once("close", (code, signal) => {
-      finish({
-        code, signal, timedOut,
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-      });
-    });
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdin.on("error", () => {});
-    child.stdin.end(input);
-  });
 }
 
 function checkerEnvironment(): NodeJS.ProcessEnv {
@@ -455,17 +383,6 @@ function checkerFailed(label: string, result: ProcessOutcome): CheckedSyntaxResu
     kind: "error",
     diagnostic: boundDiagnostic(`${label} syntax checker failed (status ${result.code}).${detail ? `\n${detail}` : ""}`),
   };
-}
-
-function abortError(signal?: AbortSignal): Error {
-  if (signal?.reason instanceof Error) return signal.reason;
-  const error = new Error("This operation was aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw abortError(signal);
 }
 
 function boundDiagnostic(diagnostic: string): string {

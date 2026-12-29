@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { getPowerShellConfig, getShellConfig } from "@earendil-works/pi-coding-agent";
+import { runCheckerProcess, throwIfAborted } from "./checker-process.ts";
 
 export type PreflightShell = "bash" | "powershell";
 export interface PreflightOptions {
@@ -15,15 +15,6 @@ export type PreflightResult =
   | { kind: "invalid" | "error"; diagnostic: string };
 
 type CheckResult = PreflightResult;
-
-interface ProcessOutcome {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-  spawnError?: Error;
-}
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const MAX_DIAGNOSTIC_CHARS = 4_000;
@@ -84,7 +75,7 @@ async function preflightBash(command: string, options: PreflightOptions, timeout
 }
 
 async function probeBashDialect(shell: string, options: PreflightOptions, timeoutMs: number): Promise<string | undefined> {
-  const probe = await runProcess(shell, ["--version"], "", options, timeoutMs);
+  const probe = await runCheckerProcess(shell, ["--version"], "", options, timeoutMs, checkerEnvironment());
   if (probe.timedOut) return `Bash dialect probe timed out after ${timeoutMs} ms for ${shell}.`;
   if (probe.spawnError) return `Bash syntax checker failed to start: ${probe.spawnError.message}`;
   if (probe.code !== 0 || !/^GNU bash, version /m.test(probe.stdout)) {
@@ -95,7 +86,7 @@ async function probeBashDialect(shell: string, options: PreflightOptions, timeou
 }
 
 async function checkBashScript(shell: string, args: string[], script: string, options: PreflightOptions, timeoutMs: number): Promise<CheckResult> {
-  const result = await runProcess(shell, args, script, options, timeoutMs);
+  const result = await runCheckerProcess(shell, args, script, options, timeoutMs, checkerEnvironment());
   if (result.timedOut) return { kind: "error", diagnostic: `Bash syntax checker timed out after ${timeoutMs} ms.` };
   if (result.spawnError) return { kind: "error", diagnostic: `Bash syntax checker failed to start: ${result.spawnError.message}` };
   if (result.code === null) {
@@ -122,7 +113,7 @@ async function preflightPowerShell(command: string, options: PreflightOptions, t
   const resolved = resolvePowerShell(options.shellPath);
   if ("error" in resolved) return { kind: "error", diagnostic: resolved.error };
 
-  const result = await runProcess(resolved.shell, POWERSHELL_ARGS, command, options, timeoutMs);
+  const result = await runCheckerProcess(resolved.shell, POWERSHELL_ARGS, command, options, timeoutMs, checkerEnvironment());
   if (result.timedOut) return { kind: "error", diagnostic: `PowerShell syntax checker timed out after ${timeoutMs} ms.` };
   if (result.spawnError) return { kind: "error", diagnostic: `PowerShell syntax checker failed to start: ${result.spawnError.message}` };
   if (result.code === 0 && result.stdout.trim() === POWERSHELL_OK) return { kind: "valid" };
@@ -159,91 +150,12 @@ function parsePowerShellDiagnostic(stdout: string): string | undefined {
   }
 }
 
-interface RunOptions {
-  cwd: string;
-  signal?: AbortSignal;
-}
-
-async function runProcess(
-  file: string,
-  args: string[],
-  input: string,
-  options: RunOptions,
-  timeoutMs: number,
-): Promise<ProcessOutcome> {
-  throwIfAborted(options.signal);
-  return new Promise((resolve, reject) => {
-    const child = spawn(file, args, {
-      cwd: options.cwd,
-      env: checkerEnvironment(),
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let timedOut = false;
-    let aborted = false;
-    let settled = false;
-
-    const finish = (outcome: ProcessOutcome) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onAbort);
-      if (aborted || options.signal?.aborted) {
-        reject(abortError(options.signal));
-        return;
-      }
-      resolve(outcome);
-    };
-    const onAbort = () => {
-      aborted = true;
-      child.kill("SIGKILL");
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
-
-    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-    child.once("error", (error) => {
-      finish({
-        code: null, signal: null, timedOut, spawnError: error,
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-      });
-    });
-    child.once("close", (code, signal) => {
-      finish({
-        code, signal, timedOut,
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
-      });
-    });
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdin.on("error", () => {});
-    child.stdin.end(input);
-  });
-}
-
 function checkerEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, LANG: "C", LC_ALL: "C" };
   // bash sources BASH_ENV even for many non-interactive invocations; ENV is the POSIX-shell equivalent.
   delete env.BASH_ENV;
   delete env.ENV;
   return env;
-}
-
-function abortError(signal?: AbortSignal): Error {
-  if (signal?.reason instanceof Error) return signal.reason;
-  const error = new Error("This operation was aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw abortError(signal);
 }
 
 function resolveBashShell(customShellPath?: string): { shell: string } | { error: string } {

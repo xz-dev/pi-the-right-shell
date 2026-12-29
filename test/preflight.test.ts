@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { ChildProcess, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import test from "node:test";
@@ -140,6 +140,30 @@ test("bash unsupported dialects and startup failures are checker errors, not com
   assert.equal(missing.kind, "error");
   assert.match(missing.kind === "error" ? missing.diagnostic : "", /not found/);
   assert.equal(existsSync(sentinel), false);
+});
+
+test("a late timeout cannot override a completed Bash probe or skip syntax checking", async t => {
+  if (!realBash) return t.skip("bash is unavailable");
+  const cwd = workspace(t);
+  // The OS can accept a signal for an exited child before Node delivers its exit status.
+  const kill = t.mock.method(ChildProcess.prototype, "kill", () => true);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = preflight("bash", "echo '", { cwd, shellPath: realBash, timeoutMs: 100 });
+  t.mock.timers.tick(100);
+  assert.equal(kill.mock.callCount(), 1);
+  assert.equal((await pending).kind, "invalid");
+});
+
+test("a stuck Bash version probe times out without starting the parser", async t => {
+  const cwd = workspace(t);
+  const shellPath = executable(cwd, "stuck-probe", `#!/bin/sh
+if [ "$1" = "--version" ]; then exec sleep 5; fi
+touch parsed
+`);
+  const result = await preflight("bash", "true", { cwd, shellPath, timeoutMs: 60 });
+  assert.equal(result.kind, "error");
+  assert.match(result.diagnostic, /dialect probe timed out/);
+  assert.equal(existsSync(join(cwd, "parsed")), false);
 });
 
 test("bash checker timeout and cancellation are separate from invalid syntax", async (t) => {
