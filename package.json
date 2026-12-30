@@ -31,7 +31,10 @@
   },
   "dependencies": {
     "diff": "8.0.4",
-    "pi-extension-utils": "github:xz-dev/pi-extension-utils#e1191eb8d85255ecfed877720cc1436e7cb94f49"
+    "pi-extension-utils": "https://github.com/xz-dev/pi-extension-utils/archive/e1191eb8d85255ecfed877720cc1436e7cb94f49.tar.gz"
+  },
+  "overrides": {
+    "private-inquiry-subagents-runtime": "https://github.com/nicobailon/pi-subagents/archive/312082429bda07714fe0fe7729fe8d4935de4c5a.tar.gz"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.11.0",
