@@ -30,28 +30,30 @@
     "test:integration": "node --import tsx --test test/integration.test.ts"
   },
   "dependencies": {
-    "diff": "8.0.4",
-    "pi-extension-utils": "https://github.com/xz-dev/pi-extension-utils/archive/e1191eb8d85255ecfed877720cc1436e7cb94f49.tar.gz"
+    "diff": "10.0.1",
+    "pi-extension-utils": "https://github.com/xz-dev/pi-extension-utils/archive/4340181388cd184de116989ecdd74824be2898bc.tar.gz",
+    "private-inquiry-subagents-runtime": "https://github.com/nicobailon/pi-subagents/archive/ada4dc147625ea31552940842c69357b9e1c5483.tar.gz"
   },
   "trustedDependencies": [
     "pi-extension-utils"
   ],
   "allowScripts": {
-    "https://github.com/xz-dev/pi-extension-utils/archive/e1191eb8d85255ecfed877720cc1436e7cb94f49.tar.gz": true
+    "https://github.com/xz-dev/pi-extension-utils/archive/4340181388cd184de116989ecdd74824be2898bc.tar.gz": true
   },
   "overrides": {
-    "private-inquiry-subagents-runtime": "https://github.com/nicobailon/pi-subagents/archive/312082429bda07714fe0fe7729fe8d4935de4c5a.tar.gz"
+    "minimatch@11.0.13": "11.0.31"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-coding-agent": "1.11.0",
-    "@types/node": "22.19.19",
-    "eslint": "9.39.1",
-    "globals": "16.4.0",
-    "tsx": "4.20.6",
-    "typebox": "1.3.27",
-    "typescript": "5.9.3",
-    "typescript-eslint": "8.77.0"
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
+    "tsx": "4.23.18",
+    "typebox": "1.4.13",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.79.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.10.0",
