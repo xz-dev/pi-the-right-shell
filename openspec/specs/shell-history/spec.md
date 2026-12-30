@@ -13,7 +13,7 @@ The extension SHALL keep one session-local record per reviewed or repaired call,
 The record SHALL contain bounded facts and brief reasons, not full output, environment credentials, private prompts or thinking. It SHALL NOT automatically enter model context. Existing branch-local records SHALL remain readable without conversion or replay.
 
 #### Scenario: Accepted failure
-- **WHEN** the agent accepts a test failure without changes
+- **WHEN** Jev or the active agent accepts a test failure without changes
 - **THEN** the native result stays unchanged and the trace identifies the interpreter, execution, nonzero status, decision source, disposition and zero corrections.
 
 #### Scenario: Partial recovery and exhaustion

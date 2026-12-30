@@ -13,7 +13,7 @@ npm ci
 pi -e "$PWD/index.ts"
 ```
 
-To isolate the extension, start `pi -ne -e "$PWD/index.ts"` instead. The active agent reviews failures directly. No additional extension or service is required.
+To isolate the extension, start `pi -ne -e "$PWD/index.ts"` instead. No additional extension or service is required. For optional early classification, install `pi install git:github.com/xz-dev/pi-llm-as-jev` separately and restart Pi. Use `/llm-as-jev status` to check the selected backend.
 
 Pi keeps `bash` and `powershell` alongside `shell`. The native names, arguments, prompts and renderers stay familiar. All three use the same syntax checks, failure review, repair and history. When `shell` is active, a hint at the start of each native description recommends it for other interpreters. Only `shell` exposes `shell`, `check` and `skipCheck` arguments.
 
@@ -69,7 +69,13 @@ Names require a compatible executable on PATH. Built-in checks parse the entire 
 
 ## What happens on failure
 
-The active agent reviews syntax rejections and ordinary nonzero exits inside the original `bash`, `powershell` or `shell` call. It sees the task, submitted code, diagnostic or exit status, recent output and earlier attempts. It can keep the failure, rewrite the code, or supply an ordered list of undo commands with the rewrite. Expected results such as `grep` finding no matches and genuine test failures should keep their original status.
+Review stays inside the original `bash`, `powershell` or `shell` call. If `pi-llm-as-jev` v2 is loaded, **Reviewing(jev)** classifies an ordinary nonzero exit of the original command once. Syntax errors, checker rejections and failures after a correction go straight to the active agent (**Reviewing**).
+
+- A clear non-repair result, such as `grep` finding no matches or a genuine test failure, returns unchanged. No private agent session opens.
+- For a clear command error, the agent gets a shorter form without the accept-or-repair question. It can propose a correction with an effect assessment or give only a reason to stop.
+- An absent, uncertain, failed or invalid classifier result leaves the full decision to the agent. Shell waits at most 1.5 seconds for classification. Cancelling the parent call stops both stages.
+
+The agent sees the task, submitted code, diagnostic or exit status, recent output and earlier attempts. Only the agent can propose corrections and ordered undo steps.
 
 For example, `pritn(42)` can become `print(42)` without cleanup. If a failed script created `out` and `out/child`, the agent can propose `rmdir out/child` followed by `rmdir out` before retrying. The initial command and undo steps do not count toward the limit of **three corrections**. Each proposal counts, even if parsing rejects it.
 
@@ -94,6 +100,8 @@ shell_history({ toolCallId: "call-id-from-list", maxTokens: 512, offset: 9 })
 ```
 
 The list is newest first. Details are chronological under the original ID. Follow the one-based next offset with the same budget (default 1,024 estimated tokens). Old records remain readable on their session branch. Ordinary first-attempt success creates no repair record.
+
+Jev can use a different provider from the active agent. Its backend receives only the interpreter, command, exit code and up to the last 4,096 characters of output. It receives no conversation history. Shell skips Jev if it recognizes a secret or the interpreter and command together exceed 4,096 characters. Detection is best effort.
 
 The active model uses the captured branch context and bounded failure evidence. History stores interpreter, source, short reasons and operation outcomes, not private reasoning or complete output. Known environment secrets are redacted on a best-effort basis. Keep credentials out of source and argv and treat session files as sensitive.
 

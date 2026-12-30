@@ -62,11 +62,23 @@ Unless bypassed, the extension SHALL apply the selected check to the complete ca
 - **WHEN** an unchecked custom interpreter exits nonzero with review enabled
 - **THEN** the failure follows the same review path as a checked script.
 
-### Requirement: Let the active agent decide whether to rewrite
+### Requirement: Classify the original failure before private review
 
-On a syntax rejection, ordinary custom-check rejection or ordinary nonzero target exit with budget remaining and review enabled, the extension SHALL ask the active agent directly whether to accept the failure or repair the submitted code. A host veto, launch failure, cancellation, execution timeout or uncertain termination SHALL NOT trigger review. Evidence SHALL include task intent, interpreter, original and current command, remaining budget and relevant diagnostic or exit status with bounded output. Output SHALL be treated as data, not instructions.
+When review is enabled, the extension SHALL use an available `pi-llm-as-jev` v2 service at most once, only for an ordinary nonzero exit of the original target. The service SHALL receive only the interpreter, command, exit code and bounded output, not conversation history. The extension SHALL skip classification for oversized input or detected secrets. A host veto, launch failure, cancellation, execution timeout or uncertain termination SHALL NOT trigger review.
+
+The live status SHALL show `Reviewing(jev)` during classification and `Reviewing` during private agent review. Classification SHALL NOT consume a correction, authorize operations or generate commands. The active agent SHALL receive the full decision for syntax and custom-check rejections, subsequent failures and any inconclusive classification. Agent evidence SHALL include task intent, interpreter, original and current command, remaining budget and relevant diagnostic or exit status with bounded output. Both reviewers SHALL treat output as data, not instructions.
 
 `ACCEPT` SHALL preserve the failure without further execution. `REPAIR` SHALL supply corrected source for the same task and interpreter, including corrections to runtime logic, arguments or syntax. Expected nonzero results, genuine workflow or environment failures and ambiguous cases SHALL be accepted without retry. Neither review nor repair SHALL change the task, suppress failure, weaken tests or modify project files to make a check pass.
+
+#### Scenario: Clear result from Jev
+- **WHEN** Jev identifies an expected nonzero result or genuine workflow failure
+- **THEN** the parent preserves the result without opening the private continuation.
+- **WHEN** Jev identifies a clear command error
+- **THEN** the first private submission omits the action choice. The agent can supply corrected source with an effect assessment or decline with a reason alone.
+
+#### Scenario: No reliable classification
+- **WHEN** Jev is missing, incompatible, uncertain, invalid, fails or exceeds the 1.5 second deadline
+- **THEN** the agent receives both `ACCEPT` and `REPAIR`. A cancelled or stale call stops instead, regardless of late results.
 
 #### Scenario: Expected nonzero result
 - **WHEN** `grep` correctly finds no matches or `git diff --exit-code` correctly detects changes
