@@ -31,8 +31,7 @@
   },
   "dependencies": {
     "diff": "8.0.4",
-    "pi-extension-utils": "github:xz-dev/pi-extension-utils#e1191eb8d85255ecfed877720cc1436e7cb94f49",
-    "typebox": "1.3.27"
+    "pi-extension-utils": "github:xz-dev/pi-extension-utils#e1191eb8d85255ecfed877720cc1436e7cb94f49"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.11.0",
@@ -41,11 +40,13 @@
     "eslint": "9.39.1",
     "globals": "16.4.0",
     "tsx": "4.20.6",
+    "typebox": "1.3.27",
     "typescript": "5.9.3",
     "typescript-eslint": "8.77.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.10.0",
-    "@earendil-works/pi-coding-agent": ">=1.10.0"
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "typebox": "*"
   }
 }
