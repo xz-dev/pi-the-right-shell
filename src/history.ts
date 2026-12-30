@@ -30,7 +30,7 @@ function isSecretEnvironmentName(name: string): boolean {
 	return /(?:SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|(?:^|[_-])(?:API[_-]?|PRIVATE[_-]?|ACCESS[_-]?)?KEY(?:$|[_-]))/i.test(name);
 }
 
-function redactKnownSecrets(value: string): string {
+export function redactKnownSecrets(value: string): string {
 	let redacted = value;
 	const secrets = Object.entries(process.env)
 		.filter(([name, secret]) => isSecretEnvironmentName(name) && typeof secret === "string" && secret.length > 0)

@@ -9,6 +9,7 @@ import { preflight } from "./preflight.ts";
 import { checkedSyntax } from "./interpreters.ts";
 import { exitCode, output, recovery, type Plan } from "./replay.ts";
 import { bindReview, type Evidence } from "./review.ts";
+import { preclassify } from "./jev.ts";
 
 function failure(text: string): Result {
   return { content: [{ type: "text", text }], details: undefined, isError: true };
@@ -123,11 +124,17 @@ export async function checked(options: WrappedShellOptions, call: Call, auth: Re
       const inquiry = await runMemoryPrivateInquiry({ wholeAttemptLimit: 1, signal, isCurrent: current,
         async runAttempt() {
           while (evidence && trace.corrections < 3 && current()) {
+            const verdict = trace.corrections === 0 && last
+              ? await preclassify(shell, original, last.result, signal, progress.stage) : undefined;
+            if (!current()) return { kind: "cancelled" };
+            if (verdict) steps.push(`Jev: ${verdict}`);
+            if (verdict === "ACCEPT") { trace.outcome = "accepted"; break; }
             progress.stage("Reviewing");
+            if (!current()) return { kind: "cancelled" };
             continuation ??= open?.(signal, current);
             if (!continuation) return { kind: "setup-error", error: "No parent snapshot or model" };
             const prior = [setup, ...replay.outstanding].join("\n").slice(0, 2048);
-            const decision = await continuation.review({ ...evidence, prior });
+            const decision = await continuation.review({ ...evidence, prior }, verdict === "REWRITE");
             if (!current()) return { kind: "cancelled" };
             if (!decision) return { kind: "invalid", error: "Invalid submission" };
             steps.push(`Agent ${decision.action}: ${decision.reason}`);
