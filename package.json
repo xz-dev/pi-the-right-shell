@@ -31,14 +31,14 @@
   },
   "dependencies": {
     "diff": "10.0.1",
-    "pi-extension-utils": "https://github.com/xz-dev/pi-extension-utils/archive/4340181388cd184de116989ecdd74824be2898bc.tar.gz",
+    "pi-extension-utils": "https://github.com/xz-dev/pi-extension-utils/archive/db954ad852528828375d96a28183d7b2bb932577.tar.gz",
     "private-inquiry-subagents-runtime": "https://github.com/nicobailon/pi-subagents/archive/ada4dc147625ea31552940842c69357b9e1c5483.tar.gz"
   },
   "trustedDependencies": [
     "pi-extension-utils"
   ],
   "allowScripts": {
-    "https://github.com/xz-dev/pi-extension-utils/archive/4340181388cd184de116989ecdd74824be2898bc.tar.gz": true
+    "https://github.com/xz-dev/pi-extension-utils/archive/db954ad852528828375d96a28183d7b2bb932577.tar.gz": true
   },
   "overrides": {
     "minimatch@11.0.13": "11.0.31"
